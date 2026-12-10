@@ -43,6 +43,7 @@ const CSS: &str = "
     transition: background 140ms ease, color 140ms ease;
 }
 .scribe-selbar button.scribe-selbtn:hover { background: alpha(currentColor, 0.09); color: currentColor; }
+.scribe-selbar button.scribe-selbtn.pressed,
 .scribe-selbar button.scribe-selbtn:active { background: alpha(currentColor, 0.17); }
 .scribe-selbar button.scribe-selbtn.on { background: alpha(@accent_bg_color, 0.18); color: @accent_color; }
 .scribe-selbar button.scribe-selbtn label { font-size: 14px; }
@@ -58,6 +59,7 @@ button.scribe-blockhandle {
 }
 button.scribe-blockhandle.shown { opacity: 1; }
 button.scribe-blockhandle:hover,
+button.scribe-blockhandle.pressed,
 button.scribe-blockhandle.open { background: alpha(currentColor, 0.10); color: @accent_color; }
 ";
 
@@ -330,17 +332,35 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
         popover.connect_closed(move |_| handle.remove_css_class("open"));
     }
     {
-        // The press is claimed here: left to the text view it would move the
-        // cursor (and drop the selection) before the click completes.
+        // The press is claimed here (left to the text view it would move the
+        // cursor and drop the selection) but the menu opens on *release*,
+        // and only if the pointer is still over the handle.
         let popover = popover.clone();
         let button = handle.clone();
         let press = gtk4::GestureClick::new();
         press.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        press.connect_pressed(move |gesture, _, _, _| {
-            gesture.set_state(gtk4::EventSequenceState::Claimed);
-            button.add_css_class("open");
-            popover.popup();
-        });
+        press.set_button(gtk4::gdk::BUTTON_PRIMARY);
+        {
+            let button = button.clone();
+            press.connect_pressed(move |gesture, _, _, _| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                button.add_css_class("pressed");
+            });
+        }
+        {
+            let button = button.clone();
+            press.connect_released(move |_, _, x, y| {
+                button.remove_css_class("pressed");
+                if button.contains(x, y) {
+                    button.add_css_class("open");
+                    popover.popup();
+                }
+            });
+        }
+        {
+            let button = button.clone();
+            press.connect_cancel(move |_, _| button.remove_css_class("pressed"));
+        }
         handle.add_controller(press);
     }
     {
@@ -395,44 +415,76 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     }
 }
 
+/// Index of the bar button under the point `(x, y)` (bar coordinates).
+fn button_at(ui: &Ui, x: f64, y: f64) -> Option<usize> {
+    let target = ui.bar.pick(x, y, gtk4::PickFlags::DEFAULT)?;
+    ui.bar_buttons.iter().position(|(_, button)| {
+        target == *button.upcast_ref::<gtk4::Widget>() || target.is_ancestor(button)
+    })
+}
+
 fn connect_toolbar(ui: &Rc<Ui>) {
-    // Buttons act on *press*, claimed in the capture phase: a normal click
-    // would first reach the text view, which moves the cursor and drops the
-    // very selection the button is meant to format.
-    let press = gtk4::GestureClick::new();
-    press.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    press.set_button(gtk4::gdk::BUTTON_PRIMARY);
-    let weak: Weak<Ui> = Rc::downgrade(ui);
-    press.connect_pressed(move |gesture, _, x, y| {
-        let Some(ui) = weak.upgrade() else { return };
-        gesture.set_state(gtk4::EventSequenceState::Claimed);
-        let Some(target) = ui.bar.pick(x, y, gtk4::PickFlags::DEFAULT) else {
-            return;
-        };
-        let Some(action) = ui.bar_buttons.iter().find_map(|(action, button)| {
-            (target == *button.upcast_ref::<gtk4::Widget>() || target.is_ancestor(button))
-                .then_some(*action)
-        }) else {
-            return;
-        };
-        let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
-            return;
-        };
-        let Some((text, a, b)) = selection(&buffer) else {
-            return;
-        };
-        let edit = match action {
-            BarAction::Format(kind) => blocks::toggle_inline(&text, a, b, kind),
-            BarAction::Link => Some(blocks::make_link(&text, a, b, false)),
-            BarAction::Image => Some(blocks::make_link(&text, a, b, true)),
-            BarAction::Clear => blocks::clear_inline(&text, a, b),
-        };
-        if let Some(edit) = edit {
-            apply_edit(&buffer, &view, &text, &edit);
-        }
-        schedule(&ui, 30);
-    });
-    ui.bar.add_controller(press);
+    // Buttons act on *release*, like any button, but the press is claimed in
+    // the capture phase: a normal click would first reach the text view,
+    // which moves the cursor and drops the very selection the button is meant
+    // to format. Releasing somewhere else than the pressed button cancels.
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    gesture.set_button(gtk4::gdk::BUTTON_PRIMARY);
+    let pressed: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
+
+    {
+        let weak: Weak<Ui> = Rc::downgrade(ui);
+        let pressed = pressed.clone();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let Some(ui) = weak.upgrade() else { return };
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            let hit = button_at(&ui, x, y);
+            pressed.set(hit);
+            if let Some(i) = hit {
+                ui.bar_buttons[i].1.add_css_class("pressed");
+            }
+        });
+    }
+    {
+        let weak: Weak<Ui> = Rc::downgrade(ui);
+        let pressed = pressed.clone();
+        gesture.connect_released(move |_, _, x, y| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(down) = pressed.take() else { return };
+            ui.bar_buttons[down].1.remove_css_class("pressed");
+            if button_at(&ui, x, y) != Some(down) {
+                return;
+            }
+            let action = ui.bar_buttons[down].0;
+            let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
+                return;
+            };
+            let Some((text, a, b)) = selection(&buffer) else {
+                return;
+            };
+            let edit = match action {
+                BarAction::Format(kind) => blocks::toggle_inline(&text, a, b, kind),
+                BarAction::Link => Some(blocks::make_link(&text, a, b, false)),
+                BarAction::Image => Some(blocks::make_link(&text, a, b, true)),
+                BarAction::Clear => blocks::clear_inline(&text, a, b),
+            };
+            if let Some(edit) = edit {
+                apply_edit(&buffer, &view, &text, &edit);
+            }
+            schedule(&ui, 30);
+        });
+    }
+    {
+        let weak: Weak<Ui> = Rc::downgrade(ui);
+        gesture.connect_cancel(move |_, _| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(i) = pressed.take() {
+                ui.bar_buttons[i].1.remove_css_class("pressed");
+            }
+        });
+    }
+    ui.bar.add_controller(gesture);
 }
 
 /// The block under the cursor together with the document text.

@@ -247,8 +247,15 @@ fn render(markdown: &str) -> (String, Vec<(i32, i32, &'static str)>) {
                 d.push(&format!("[{}]", name));
                 d.close_tag("dim");
             }
-            // El HTML embebido se ignora a propósito: no hay motor HTML aquí.
-            Event::Html(_) | Event::InlineHtml(_) => {}
+            // `<u>` y `<mark>` (los que escribe la barra de selección) se
+            // pintan; el resto del HTML embebido se ignora a propósito: no hay
+            // motor HTML aquí.
+            Event::InlineHtml(html) => match crate::markdown_render::inline_html_format(&html) {
+                Some((name, true)) => d.open_tag(name),
+                Some((name, false)) => d.close_tag(name),
+                None => {}
+            },
+            Event::Html(_) => {}
         }
     }
 
@@ -296,6 +303,11 @@ impl PreviewPanel {
             .name("strike")
             .strikethrough(true)
             .build());
+        add(gtk4::TextTag::builder()
+            .name("underline")
+            .underline(pango::Underline::Single)
+            .build());
+        add(gtk4::TextTag::builder().name("highlight").build());
         add(gtk4::TextTag::builder()
             .name("code")
             .family("monospace")
@@ -408,12 +420,14 @@ fn apply_theme_to(tags: &gtk4::TextTagTable, dark: bool) {
         set("quote", Some("#b5b5b5"), None);
         set("link", Some("#78aeed"), None);
         set("dim", Some("#9a9a9a"), None);
+        set("highlight", None, Some("#5f4f12"));
     } else {
         set("code", Some("#a04000"), Some("#f2f0ef"));
         set("codeblock", None, Some("#f6f5f4"));
         set("quote", Some("#5e5c64"), None);
         set("link", Some("#1c71d8"), None);
         set("dim", Some("#77767b"), None);
+        set("highlight", None, Some("#fde68a"));
     }
 }
 
@@ -427,6 +441,23 @@ mod tests {
 
     // #200: un `-` o un `=` suelto debajo de un párrafo no es una cabecera, y
     // el panel tiene que enseñar lo mismo que el editor.
+    #[test]
+    fn subrayado_y_marcado_se_pintan_en_la_vista_previa() {
+        let (texto, spans) = render("a <u>sub</u> y <mark>marca</mark> z\n");
+        assert_eq!(texto, "a sub y marca z\n");
+        let pedazo = |tag: &str| {
+            spans.iter().find(|(_, _, t)| *t == tag).map(|(a, b, _)| {
+                texto
+                    .chars()
+                    .skip(*a as usize)
+                    .take((*b - *a) as usize)
+                    .collect::<String>()
+            })
+        };
+        assert_eq!(pedazo("underline").as_deref(), Some("sub"));
+        assert_eq!(pedazo("highlight").as_deref(), Some("marca"));
+    }
+
     #[test]
     fn un_subrayado_de_un_caracter_no_se_pinta_como_cabecera() {
         for texto in ["Frase\n-\n", "Frase\n- \n", "Frase\n=\n"] {

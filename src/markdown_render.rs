@@ -2274,7 +2274,7 @@ fn desplazar_offsets(analysis: &mut Analysis, desplazamiento: usize) {
 // ---------------------------------------------------------------------------
 
 /// `<u>`, `</u>`, `<mark>` y `</mark>`: devuelve el tag de estilo y si abre.
-fn inline_html_format(src: &str) -> Option<(&'static str, bool)> {
+pub(crate) fn inline_html_format(src: &str) -> Option<(&'static str, bool)> {
     match src.trim() {
         "<u>" => Some(("underline", true)),
         "</u>" => Some(("underline", false)),

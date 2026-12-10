@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quote, bulleted, numbered and task list, code block), New Paragraph and
   Delete. Shortcuts: Ctrl+Shift+D, Ctrl+Shift+Enter, Ctrl+Shift+Backspace.
 - **Underline and highlight**: `<u>…</u>` and `<mark>…</mark>` are rendered in
-  the editor. Shortcuts: Ctrl+U, Ctrl+Shift+X (strikethrough), Ctrl+Shift+H.
+  the editor, the split preview and the PDF export. Shortcuts: Ctrl+U, Ctrl+Shift+X (strikethrough), Ctrl+Shift+H.
 
 ### Changed
 

@@ -450,6 +450,7 @@ struct Paleta {
     tabla_fondo: (f64, f64, f64),
     tabla_cabecera: (f64, f64, f64),
     atenuado: (f64, f64, f64),
+    resaltado: (f64, f64, f64),
 }
 
 fn hex(hex: u32) -> (f64, f64, f64) {
@@ -484,6 +485,9 @@ fn resolver_paleta(esquema: ExportColorScheme, sistema_oscuro: bool) -> Paleta {
             tabla_fondo: (0.95, 0.95, 0.95),
             tabla_cabecera: (0.90, 0.90, 0.90),
             atenuado: (0.4, 0.4, 0.4),
+            // En blanco y negro el marcador es un gris claro: el texto negro
+            // se sigue leyendo y la mancha no se come el tóner.
+            resaltado: (0.82, 0.82, 0.82),
         }
     } else if oscuro {
         Paleta {
@@ -499,6 +503,7 @@ fn resolver_paleta(esquema: ExportColorScheme, sistema_oscuro: bool) -> Paleta {
             tabla_fondo: hex(0x282828),
             tabla_cabecera: hex(0x323232),
             atenuado: hex(0x8f8f8f),
+            resaltado: hex(0x6b5a14),
         }
     } else {
         Paleta {
@@ -514,6 +519,7 @@ fn resolver_paleta(esquema: ExportColorScheme, sistema_oscuro: bool) -> Paleta {
             tabla_fondo: hex(0xf8f8f8),
             tabla_cabecera: hex(0xefefef),
             atenuado: hex(0x8b8a88),
+            resaltado: hex(0xffe58a),
         }
     }
 }
@@ -530,6 +536,10 @@ pub struct Estilo {
     pub tachado: bool,
     pub codigo: bool,
     pub enlace: bool,
+    /// `<u>…</u>`
+    pub subrayado: bool,
+    /// `<mark>…</mark>`
+    pub resaltado: bool,
 }
 
 /// Frase estilada de una línea (texto + estilo inline).
@@ -735,6 +745,24 @@ fn segmentar_inline(texto: &str) -> Vec<Frase> {
                 i += avance;
                 continue;
             }
+        }
+        // `<u>` y `<mark>` pueden envolver otros estilos: se segmenta el
+        // contenido y se suma el estilo a cada frase.
+        let html = [("<u>", "</u>", false), ("<mark>", "</mark>", true)];
+        if let Some((txt, avance, marca)) = html.iter().find_map(|&(abrir, cerrar, marca)| {
+            parsear_delimitado(&texto[i..], abrir, cerrar).map(|(t, a)| (t, a, marca))
+        }) {
+            flush(&mut frases, &mut actual, Estilo::default());
+            for mut frase in segmentar_inline(&txt) {
+                if marca {
+                    frase.estilo.resaltado = true;
+                } else {
+                    frase.estilo.subrayado = true;
+                }
+                frases.push(frase);
+            }
+            i += avance;
+            continue;
         }
         if texto[i..].starts_with("**") {
             if let Some((txt, avance)) = parsear_delimitado(&texto[i..], "**", "**") {
@@ -1764,7 +1792,7 @@ fn dibujar_bloque(cr: &cairo::Context, b: &Bloque, lienzo: Lienzo, x: f64, y_top
                 if b.tipo == TipoBloque::Codigo {
                     x_actual += PADDING_CAJA;
                 }
-                for palabra in linea_visual {
+                for (k, palabra) in linea_visual.iter().enumerate() {
                     dibujar_palabra(
                         cr,
                         config,
@@ -1775,6 +1803,7 @@ fn dibujar_bloque(cr: &cairo::Context, b: &Bloque, lienzo: Lienzo, x: f64, y_top
                         tamano,
                         x_actual,
                         cursor_y + ascent,
+                        continua_con(linea_visual.get(k + 1), palabra.estilo),
                     );
                     x_actual += palabra.ancho;
                     let espacio = cr.text_extents(" ").unwrap().x_advance();
@@ -1863,7 +1892,7 @@ fn dibujar_tabla(cr: &cairo::Context, b: &Bloque, lienzo: Lienzo, x: f64, y_top:
                     _ => x_celda,
                 };
                 let baseline = y_fila + FILA_PAD_V + k as f64 * alto_linea + ascent;
-                for palabra in linea_visual {
+                for (m, palabra) in linea_visual.iter().enumerate() {
                     // La fila de cabecera va en negrita.
                     let estilo = if i == 0 {
                         Estilo {
@@ -1883,6 +1912,7 @@ fn dibujar_tabla(cr: &cairo::Context, b: &Bloque, lienzo: Lienzo, x: f64, y_top:
                         tamano,
                         x_texto,
                         baseline,
+                        continua_con(linea_visual.get(m + 1), palabra.estilo),
                     );
                     x_texto += palabra.ancho + espacio;
                 }
@@ -1922,7 +1952,20 @@ fn dibujar_tabla(cr: &cairo::Context, b: &Bloque, lienzo: Lienzo, x: f64, y_top:
     let _ = cr.stroke();
 }
 
+/// ¿La palabra siguiente comparte subrayado y marcado con `estilo`?
+fn continua_con(siguiente: Option<&Palabra>, estilo: Estilo) -> (bool, bool) {
+    siguiente.map_or((false, false), |n| {
+        (
+            estilo.subrayado && n.estilo.subrayado,
+            estilo.resaltado && n.estilo.resaltado,
+        )
+    })
+}
+
 /// Dibuja una palabra con su estilo (incluidos tachado y subrayado manuales).
+/// `continua` dice si la palabra siguiente de la línea lleva el mismo
+/// subrayado (`.0`) o marcado (`.1`): entonces el trazo cruza el espacio y la
+/// frase sale de una pieza.
 #[allow(clippy::too_many_arguments)]
 fn dibujar_palabra(
     cr: &cairo::Context,
@@ -1934,6 +1977,7 @@ fn dibujar_palabra(
     tamano: f64,
     x: f64,
     baseline: f64,
+    continua: (bool, bool),
 ) {
     seleccionar_fuente(cr, config, estilo, tamano);
 
@@ -1944,13 +1988,28 @@ fn dibujar_palabra(
     } else {
         color_texto
     };
-    cr.set_source_rgb(color.0, color.1, color.2);
-
-    cr.move_to(x, baseline);
-    let _ = cr.show_text(&palabra.texto);
 
     let ancho = cr.text_extents(&palabra.texto).unwrap().x_advance();
     let ext = cr.font_extents().unwrap();
+    let espacio = cr.text_extents(" ").unwrap().x_advance();
+
+    // Marcado: el fondo va debajo del texto.
+    if estilo.resaltado {
+        let r = paleta.resaltado;
+        cr.set_source_rgb(r.0, r.1, r.2);
+        let extra = if continua.1 { espacio } else { 0.0 };
+        cr.rectangle(
+            x,
+            baseline - ext.ascent(),
+            ancho + extra,
+            ext.ascent() + ext.descent(),
+        );
+        let _ = cr.fill();
+    }
+
+    cr.set_source_rgb(color.0, color.1, color.2);
+    cr.move_to(x, baseline);
+    let _ = cr.show_text(&palabra.texto);
 
     // Tachado: raya a media altura de x-height.
     if estilo.tachado {
@@ -1961,13 +2020,18 @@ fn dibujar_palabra(
         cr.line_to(x + ancho, y);
         let _ = cr.stroke();
     }
-    // Subrayado para enlaces.
-    if estilo.enlace {
+    // Subrayado para enlaces y para `<u>`.
+    if estilo.enlace || estilo.subrayado {
         cr.set_source_rgb(color.0, color.1, color.2);
         cr.set_line_width(1.0);
         let y = baseline + ext.descent() * 0.3;
+        let extra = if estilo.subrayado && continua.0 {
+            espacio
+        } else {
+            0.0
+        };
         cr.move_to(x, y);
-        cr.line_to(x + ancho, y);
+        cr.line_to(x + ancho + extra, y);
         let _ = cr.stroke();
     }
 }
@@ -2424,6 +2488,20 @@ pub fn exportar_a_fichero(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subrayado_y_marcado_se_segmentan() {
+        let f = segmentar_inline("a <u>sub</u> b <mark>**mar**ca</mark> c");
+        let con = |t: &str| f.iter().find(|x| x.texto == t).map(|x| x.estilo);
+        assert!(con("sub").unwrap().subrayado);
+        assert!(!con("sub").unwrap().resaltado);
+        let mar = con("mar").unwrap();
+        assert!(mar.resaltado && mar.negrita);
+        assert!(con("ca").unwrap().resaltado);
+        assert!(!con("a ").map_or(false, |e| e.resaltado));
+        let todo: String = f.iter().map(|x| x.texto.as_str()).collect();
+        assert_eq!(todo, "a sub b marca c");
+    }
 
     fn p(alto: f64) -> Bloque {
         Bloque::nuevo(TipoBloque::Parrafo, alto)
