@@ -2498,7 +2498,7 @@ mod tests {
         let mar = con("mar").unwrap();
         assert!(mar.resaltado && mar.negrita);
         assert!(con("ca").unwrap().resaltado);
-        assert!(!con("a ").map_or(false, |e| e.resaltado));
+        assert!(!con("a ").is_some_and(|e| e.resaltado));
         let todo: String = f.iter().map(|x| x.texto.as_str()).collect();
         assert_eq!(todo, "a sub b marca c");
     }

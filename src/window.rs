@@ -748,10 +748,17 @@ impl ScribeWindow {
             .build();
         search_rows.append(&search_box);
         search_rows.append(&replace_box);
-        let search_bar = gtk4::SearchBar::builder()
-            .child(&search_rows)
-            .css_classes(vec!["toolbar".to_string()])
-            .build();
+        let search_bar = gtk4::SearchBar::builder().child(&search_rows).build();
+        // La clase «toolbar» añade relleno incluso con la barra cerrada y
+        // engordaba la cabecera ~11 px respecto a otras apps GNOME: solo se
+        // aplica mientras la búsqueda está abierta.
+        search_bar.connect_search_mode_enabled_notify(|bar| {
+            if bar.is_search_mode() {
+                bar.add_css_class("toolbar");
+            } else {
+                bar.remove_css_class("toolbar");
+            }
+        });
         search_bar.connect_entry(&search_entry);
         search_bar.set_key_capture_widget(Some(&window));
 
