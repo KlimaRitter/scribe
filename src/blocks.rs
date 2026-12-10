@@ -550,6 +550,101 @@ pub fn block_at(text: &str, pos: usize) -> Option<Block> {
     None
 }
 
+/// Every top-level block in document order.
+pub fn all_blocks(text: &str) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut open: Option<(usize, usize, BlockKind)> = None;
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        let found = match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    open = Some((range.start, range.end, kind_of(&tag, &text[range.clone()])));
+                }
+                depth += 1;
+                None
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    open.take()
+                } else {
+                    None
+                }
+            }
+            Event::Rule if depth == 0 => Some((range.start, range.end, BlockKind::Rule)),
+            Event::Html(_) if depth == 0 => Some((range.start, range.end, BlockKind::Other)),
+            _ => None,
+        };
+        if let Some((start, end, kind)) = found {
+            out.push(Block {
+                start,
+                end: trim_block_end(text, start, end),
+                kind,
+            });
+        }
+    }
+    out
+}
+
+/// Swap the block with its neighbour (`delta` is -1 for up, +1 for down). The
+/// caret keeps its place inside the moved block. `None` at the document edge.
+pub fn move_block(text: &str, block: &Block, cursor: usize, delta: isize) -> Option<TextEdit> {
+    let blocks = all_blocks(text);
+    let i = blocks.iter().position(|b| b.start == block.start)?;
+    let j = i.checked_add_signed(delta).filter(|j| *j < blocks.len())?;
+    let (first, second) = if i < j {
+        (&blocks[i], &blocks[j])
+    } else {
+        (&blocks[j], &blocks[i])
+    };
+    let a = &text[first.start..first.end];
+    let sep = &text[first.end..second.start];
+    let b = &text[second.start..second.end];
+    let replacement = format!("{b}{sep}{a}");
+    let inside = cursor
+        .saturating_sub(block.start)
+        .min(block.end - block.start);
+    // Down: the moved block (`first`) now follows `second` and the separator.
+    let at = if i < j {
+        b.len() + sep.len() + inside
+    } else {
+        inside
+    };
+    Some(TextEdit::caret(first.start, second.end, replacement, at))
+}
+
+/// Set the info string of a fenced code block (` ```rust `). An empty
+/// language removes it. `None` when the block does not open with a fence.
+pub fn set_code_language(text: &str, block: &Block, lang: &str) -> Option<TextEdit> {
+    let first_end = text[block.start..block.end]
+        .find('\n')
+        .map_or(block.end, |i| block.start + i);
+    let line = &text[block.start..first_end];
+    let trimmed = line.trim_start();
+    let indent = line.len() - trimmed.len();
+    let fence_char = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let fence_len = trimmed.chars().take_while(|c| *c == fence_char).count();
+    if fence_len < 3 {
+        return None;
+    }
+    let fence_end = block.start + indent + fence_len;
+    let replacement = lang.trim().to_string();
+    let at = replacement.len();
+    Some(TextEdit::caret(fence_end, first_end, replacement, at))
+}
+
+/// The language written after the opening fence, if any.
+pub fn code_language(text: &str, block: &Block) -> String {
+    let line = text[block.start..block.end].lines().next().unwrap_or("");
+    line.trim_start()
+        .trim_start_matches(['`', '~'])
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Insert a copy of the block right after it; the caret lands at its end.
 pub fn duplicate(text: &str, block: &Block) -> TextEdit {
     let copy = &text[block.start..block.end];
@@ -732,6 +827,91 @@ pub fn turn_into(text: &str, block: &Block, target: Target) -> Option<TextEdit> 
     };
     let at = rep.len();
     Some(TextEdit::caret(block.start, block.end, rep, at))
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    const DOC: &str = "# One\n\nsecond para\n\n- a\n- b\n";
+
+    fn block_for(text: &str, needle: &str) -> Block {
+        block_at(text, text.find(needle).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn lists_all_top_level_blocks() {
+        let kinds: Vec<_> = all_blocks(DOC).iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                BlockKind::Heading(1),
+                BlockKind::Paragraph,
+                BlockKind::Bullets
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_down_swaps_with_the_next_block() {
+        let b = block_for(DOC, "second");
+        let cursor = DOC.find("para").unwrap();
+        let e = move_block(DOC, &b, cursor, 1).unwrap();
+        assert_eq!(apply(DOC, &e), "# One\n\n- a\n- b\n\nsecond para\n");
+        // The caret is still on "para" after the move.
+        let out = apply(DOC, &e);
+        let at = e.start + e.select.0;
+        assert_eq!(&out[at..at + 4], "para");
+    }
+
+    #[test]
+    fn moving_up_swaps_with_the_previous_block() {
+        let b = block_for(DOC, "- a");
+        let cursor = DOC.find("- b").unwrap();
+        let e = move_block(DOC, &b, cursor, -1).unwrap();
+        assert_eq!(apply(DOC, &e), "# One\n\n- a\n- b\n\nsecond para\n");
+        let out = apply(DOC, &e);
+        let at = e.start + e.select.0;
+        assert_eq!(&out[at..at + 3], "- b");
+    }
+
+    #[test]
+    fn no_move_past_the_edges() {
+        let first = block_for(DOC, "# One");
+        assert!(move_block(DOC, &first, 0, -1).is_none());
+        let last = block_for(DOC, "- a");
+        assert!(move_block(DOC, &last, 0, 1).is_none());
+    }
+
+    #[test]
+    fn code_language_is_set_changed_and_cleared() {
+        let text = "```\ncode\n```\n";
+        let b = block_at(text, 0).unwrap();
+        let e = set_code_language(text, &b, "rust").unwrap();
+        let with = apply(text, &e);
+        assert_eq!(with, "```rust\ncode\n```\n");
+        let b2 = block_at(&with, 0).unwrap();
+        assert_eq!(code_language(&with, &b2), "rust");
+        let e2 = set_code_language(&with, &b2, "python").unwrap();
+        assert_eq!(apply(&with, &e2), "```python\ncode\n```\n");
+        let e3 = set_code_language(&with, &b2, "").unwrap();
+        assert_eq!(apply(&with, &e3), text);
+    }
+
+    #[test]
+    fn tilde_fences_and_indented_fences_keep_their_shape() {
+        let text = "~~~~\nx\n~~~~\n";
+        let b = block_at(text, 0).unwrap();
+        let e = set_code_language(text, &b, "sh").unwrap();
+        assert_eq!(apply(text, &e), "~~~~sh\nx\n~~~~\n");
+    }
+
+    #[test]
+    fn indented_code_has_no_fence_to_label() {
+        let text = "    indented\n";
+        let b = block_at(text, 5).unwrap();
+        assert!(set_code_language(text, &b, "rust").is_none());
+    }
 }
 
 #[cfg(test)]

@@ -778,7 +778,7 @@ fn cell_text_ranges(row: &str) -> Vec<(usize, usize)> {
 }
 
 /// ¿Es la fila de guiones que separa la cabecera de una tabla?
-fn is_delimiter_row(line: &str) -> bool {
+pub(crate) fn is_delimiter_row(line: &str) -> bool {
     let trimmed = line.trim();
     !trimmed.is_empty()
         && trimmed.contains('-')
@@ -2305,7 +2305,7 @@ pub enum Align {
 }
 
 /// Parte una fila en celdas respetando los pipes escapados (`\|`).
-fn split_row(row: &str) -> Vec<String> {
+pub(crate) fn split_row(row: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut current = String::new();
     let mut escaped = false;
@@ -2336,7 +2336,7 @@ fn split_row(row: &str) -> Vec<String> {
     cells
 }
 
-fn alignment_of(cell: &str) -> Align {
+pub(crate) fn alignment_of(cell: &str) -> Align {
     let c = cell.trim();
     match (c.starts_with(':'), c.ends_with(':')) {
         (true, true) => Align::Center,
@@ -2346,7 +2346,7 @@ fn alignment_of(cell: &str) -> Align {
     }
 }
 
-fn pad(cell: &str, width: usize, align: Align) -> String {
+pub(crate) fn pad(cell: &str, width: usize, align: Align) -> String {
     let len = cell.chars().count();
     let missing = width.saturating_sub(len);
     match align {
@@ -2377,7 +2377,7 @@ fn table_line_ranges(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-fn delimiter_cell(width: usize, align: Align) -> String {
+pub(crate) fn delimiter_cell(width: usize, align: Align) -> String {
     let w = width.max(3);
     match align {
         Align::None => "-".repeat(w),

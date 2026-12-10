@@ -21,6 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Underline and highlight**: `<u>…</u>` and `<mark>…</mark>` are rendered in
   the editor, the split preview and the PDF export. Shortcuts: Ctrl+U, Ctrl+Shift+X (strikethrough), Ctrl+Shift+H.
 
+- **Insert menu** in the header and **`/` commands**: type `/` on an empty line
+  for a filterable list (table, code block, quote, bulleted, numbered and task
+  list, divider, link, image, footnote, emoji). With a selection, code block,
+  quote and the lists wrap the selected lines instead.
+- **Table editor** (Ctrl+Shift+E, block menu, or Insert > Table): a grid of
+  cells with Tab/Enter navigation, rows and columns to add, delete and move,
+  column alignment, and paste from a spreadsheet. The result is written back
+  as one undoable change with aligned Markdown. Pasting a spreadsheet or web
+  table into the text becomes a Markdown table.
+- **Move blocks** with Alt+Up and Alt+Down (also in the block menu).
+- **Code language** for fenced code blocks, from the block menu; the handle
+  shows it.
+- **Statistics**: word count and reading time under the text (menu >
+  Statistics, off by default).
+
+### Fixed
+
+- The closed search bar no longer adds about 11 px under the headerbar.
+
 ### Changed
 
 - Ctrl+B, Ctrl+I and Ctrl+K now toggle the format on a selection instead of

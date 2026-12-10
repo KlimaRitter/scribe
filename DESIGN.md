@@ -49,6 +49,15 @@ of the image, so the buffer keeps being ordinary Markdown and readers that do
 not know the convention ignore it. There is no sidecar metadata and no custom
 syntax.
 
+## The table editor is a dialog, not an in-place grid
+
+Tables stay Markdown in the buffer (see the first paragraph). The editor for
+them is a separate window with a grid of entries that reads the table block,
+lets the user change it, and writes it back as aligned Markdown in one undoable
+edit. Editing cells directly inside the text view would need a second source
+of truth for the cell contents and a layout of its own, which the plain-text
+buffer is built to avoid.
+
 ## The PDF comes from GTK and cairo
 
 Export runs a `GtkPrintOperation` over the same measured layout the print

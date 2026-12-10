@@ -22,6 +22,12 @@ mod tema;
 mod blocks;
 #[path = "../src/editor.rs"]
 mod editor;
+#[path = "../src/insert.rs"]
+#[allow(dead_code)]
+mod insert;
+#[path = "../src/insert_ui.rs"]
+#[allow(dead_code)]
+mod insert_ui;
 #[path = "../src/markdown_render.rs"]
 mod markdown_render;
 #[path = "../src/markdown_view.rs"]
@@ -31,6 +37,12 @@ mod markdown_view;
 mod selection_ui;
 #[path = "../src/settings.rs"]
 mod settings;
+#[path = "../src/table_dialog.rs"]
+#[allow(dead_code)]
+mod table_dialog;
+#[path = "../src/table_edit.rs"]
+#[allow(dead_code)]
+mod table_edit;
 
 use editor::Editor;
 use gtk4::prelude::*;

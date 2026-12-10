@@ -2105,6 +2105,7 @@ impl Editor {
         };
         editor.connect_signals();
         crate::selection_ui::install(&editor.view, &editor.buffer);
+        crate::insert_ui::install(&editor.view, &editor.buffer);
         editor
     }
 
@@ -2257,7 +2258,13 @@ impl Editor {
                 return glib::Propagation::Proceed;
             };
             if !portapapeles_tiene_imagen(&display.clipboard().formats()) {
-                return glib::Propagation::Proceed;
+                // Tablas de una hoja de cálculo o de una web: se pegan como
+                // tabla Markdown; cualquier otra cosa, como siempre.
+                return if crate::insert_ui::paste_table(&paste_view, &paste_buffer) {
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                };
             }
             pegar_desde_portapapeles(&paste_buffer, &paste_view, &paste_base_dir, &paste_on_toast);
             glib::Propagation::Stop
@@ -2999,6 +3006,13 @@ impl Editor {
             .iter_at_offset(offset.min(self.buffer.end_iter().offset()));
         self.buffer.place_cursor(&restored);
         true
+    }
+
+    /// Insert-menu entry (see `insert_ui`); `id` is an `Insert::id()`.
+    pub fn insert(&self, id: &str) {
+        if let Some(kind) = crate::insert::Insert::from_id(id) {
+            crate::insert_ui::run(&self.view, &self.buffer, kind);
+        }
     }
 
     pub fn set_tab_width(&self, width: i32) {

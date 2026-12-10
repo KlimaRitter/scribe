@@ -23,6 +23,26 @@ use crate::blocks::{self, BlockKind, Inline, Target, TextEdit};
 use crate::markdown_render::MAX_LIVE_BYTES;
 use crate::markdown_view::MarkdownView;
 
+/// Languages offered for a fenced code block (label, info string). The
+/// editor does not highlight code (see DESIGN.md); the label is for readers,
+/// exporters and other tools.
+const CODE_LANGUAGES: [(&str, &str); 14] = [
+    ("Bash", "bash"),
+    ("C", "c"),
+    ("C++", "cpp"),
+    ("CSS", "css"),
+    ("HTML", "html"),
+    ("Java", "java"),
+    ("JavaScript", "javascript"),
+    ("JSON", "json"),
+    ("Markdown", "markdown"),
+    ("Python", "python"),
+    ("Rust", "rust"),
+    ("SQL", "sql"),
+    ("TypeScript", "typescript"),
+    ("YAML", "yaml"),
+];
+
 const CSS: &str = "
 .scribe-selbar {
     background: @popover_bg_color;
@@ -88,24 +108,29 @@ fn install_css() {
 // Buffer helpers
 // ---------------------------------------------------------------------------
 
-fn buffer_text(buffer: &gtksourceview5::Buffer) -> String {
+pub(crate) fn buffer_text(buffer: &gtksourceview5::Buffer) -> String {
     buffer
         .text(&buffer.start_iter(), &buffer.end_iter(), true)
         .to_string()
 }
 
-fn byte_of(text: &str, chars: i32) -> usize {
+pub(crate) fn byte_of(text: &str, chars: i32) -> usize {
     text.char_indices()
         .nth(chars.max(0) as usize)
         .map_or(text.len(), |(i, _)| i)
 }
 
-fn chars_before(text: &str, byte: usize) -> i32 {
+pub(crate) fn chars_before(text: &str, byte: usize) -> i32 {
     text[..byte.min(text.len())].chars().count() as i32
 }
 
 /// One undoable change; the selection ends up on `edit.select`.
-fn apply_edit(buffer: &gtksourceview5::Buffer, view: &MarkdownView, text: &str, edit: &TextEdit) {
+pub(crate) fn apply_edit(
+    buffer: &gtksourceview5::Buffer,
+    view: &MarkdownView,
+    text: &str,
+    edit: &TextEdit,
+) {
     let start = chars_before(text, edit.start);
     let end = chars_before(text, edit.end);
     buffer.begin_user_action();
@@ -172,6 +197,10 @@ struct Ui {
     handle: gtk4::Button,
     handle_label: gtk4::Label,
     turn_action: gio::SimpleAction,
+    edit_table_action: gio::SimpleAction,
+    language_action: gio::SimpleAction,
+    /// Does nothing; its enabled state shows the Code Language submenu.
+    code_options_action: gio::SimpleAction,
     generation: Cell<u64>,
     block_kind: Cell<Option<BlockKind>>,
 }
@@ -285,6 +314,11 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     let accel = |item: &gio::MenuItem, keys: &str| {
         item.set_attribute_value("accel", Some(&keys.to_variant()));
     };
+    let edit_table = gio::MenuItem::new(Some(&gettext("Edit Table…")), Some("block.edit-table"));
+    accel(&edit_table, "<Ctrl><Shift>e");
+    // Only offered on tables, not shown greyed everywhere else.
+    edit_table.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    main.append_item(&edit_table);
     let duplicate = gio::MenuItem::new(Some(&gettext("Duplicate")), Some("block.duplicate"));
     accel(&duplicate, "<Ctrl><Shift>d");
     main.append_item(&duplicate);
@@ -315,6 +349,25 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
         gio::MenuItem::new(Some(&gettext("New Paragraph")), Some("block.new-paragraph"));
     accel(&new_paragraph, "<Ctrl><Shift>Return");
     main.append_item(&new_paragraph);
+    let move_up = gio::MenuItem::new(Some(&gettext("Move Up")), Some("block.move-up"));
+    accel(&move_up, "<Alt>Up");
+    main.append_item(&move_up);
+    let move_down = gio::MenuItem::new(Some(&gettext("Move Down")), Some("block.move-down"));
+    accel(&move_down, "<Alt>Down");
+    main.append_item(&move_down);
+    let languages = gio::Menu::new();
+    let none = gio::MenuItem::new(Some(&gettext("None")), None);
+    none.set_action_and_target_value(Some("block.language"), Some(&"".to_variant()));
+    languages.append_item(&none);
+    for (label, id) in CODE_LANGUAGES {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("block.language"), Some(&id.to_variant()));
+        languages.append_item(&item);
+    }
+    let language_menu = gio::MenuItem::new_submenu(Some(&gettext("Code Language")), &languages);
+    language_menu.set_attribute_value("action", Some(&"block.code-options".to_variant()));
+    language_menu.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    main.append_item(&language_menu);
     menu.append_section(None, &main);
     let danger = gio::Menu::new();
     let delete = gio::MenuItem::new(Some(&gettext("Delete")), Some("block.delete"));
@@ -377,6 +430,9 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
         handle,
         handle_label,
         turn_action,
+        edit_table_action: gio::SimpleAction::new("edit-table", None),
+        language_action: gio::SimpleAction::new("language", Some(glib::VariantTy::STRING)),
+        code_options_action: gio::SimpleAction::new("code-options", None),
         generation: Cell::new(0),
         block_kind: Cell::new(None),
     });
@@ -539,6 +595,54 @@ fn connect_block_actions(ui: &Rc<Ui>, view: &MarkdownView) {
         }
     });
     group.add_action(&turn);
+
+    let edit_table = ui.edit_table_action.clone();
+    let weak = Rc::downgrade(ui);
+    edit_table.connect_activate(move |_, _| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) {
+            crate::insert_ui::edit_table(&view, &buffer);
+        }
+    });
+    group.add_action(&edit_table);
+
+    for (name, delta) in [("move-up", -1isize), ("move-down", 1)] {
+        let action = gio::SimpleAction::new(name, None);
+        let weak = Rc::downgrade(ui);
+        action.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade() else { return };
+            let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
+                return;
+            };
+            if let Some((text, block)) = current_block(&buffer) {
+                let cursor = byte_of(&text, buffer.cursor_position());
+                if let Some(edit) = blocks::move_block(&text, &block, cursor, delta) {
+                    apply_edit(&buffer, &view, &text, &edit);
+                    // apply_edit selects; a plain caret is what moving needs.
+                    let caret = buffer.iter_at_offset(buffer.cursor_position());
+                    buffer.place_cursor(&caret);
+                }
+            }
+        });
+        group.add_action(&action);
+    }
+
+    let language = ui.language_action.clone();
+    let weak = Rc::downgrade(ui);
+    language.connect_activate(move |_, param| {
+        let Some(ui) = weak.upgrade() else { return };
+        let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
+            return;
+        };
+        let lang = param.and_then(|p| p.str()).unwrap_or("");
+        if let Some((text, block)) = current_block(&buffer) {
+            if let Some(edit) = blocks::set_code_language(&text, &block, lang) {
+                apply_edit(&buffer, &view, &text, &edit);
+            }
+        }
+    });
+    group.add_action(&language);
+    group.add_action(&ui.code_options_action);
     view.insert_action_group("block", Some(&group));
 }
 
@@ -573,6 +677,16 @@ fn connect_shortcuts(ui: &Rc<Ui>, view: &MarkdownView) {
         (gtk4::gdk::Key::d, ctrl | shift, "block.duplicate"),
         (gtk4::gdk::Key::Return, ctrl | shift, "block.new-paragraph"),
         (gtk4::gdk::Key::BackSpace, ctrl | shift, "block.delete"),
+        (
+            gtk4::gdk::Key::Up,
+            gtk4::gdk::ModifierType::ALT_MASK,
+            "block.move-up",
+        ),
+        (
+            gtk4::gdk::Key::Down,
+            gtk4::gdk::ModifierType::ALT_MASK,
+            "block.move-down",
+        ),
     ] {
         controller.add_shortcut(gtk4::Shortcut::new(
             Some(gtk4::KeyvalTrigger::new(key, mods)),
@@ -695,9 +809,23 @@ fn refresh_handle(
         show(&ui.handle, false);
         return;
     }
-    ui.handle_label.set_text(&block.kind.label());
+    let label = match block.kind {
+        // A labelled fence shows its language, like the type of any block.
+        BlockKind::Code => match blocks::code_language(&text, &block) {
+            lang if !lang.is_empty() => lang.chars().take(8).collect(),
+            _ => block.kind.label(),
+        },
+        _ => block.kind.label(),
+    };
+    ui.handle_label.set_text(&label);
     ui.block_kind.set(Some(block.kind));
     ui.turn_action.set_enabled(block.kind.convertible());
+    ui.edit_table_action
+        .set_enabled(block.kind == BlockKind::Table);
+    ui.language_action
+        .set_enabled(block.kind == BlockKind::Code);
+    ui.code_options_action
+        .set_enabled(block.kind == BlockKind::Code);
 
     let first_line = buffer.iter_at_offset(chars_before(&text, block.start));
     let rect = view.iter_location(&first_line);

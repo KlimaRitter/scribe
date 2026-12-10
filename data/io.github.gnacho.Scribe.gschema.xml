@@ -120,6 +120,10 @@
       <default>false</default>
       <summary>Keep the cursor line vertically centred</summary>
     </key>
+    <key name="show-statistics" type="b">
+      <default>false</default>
+      <summary>Show word count and reading time under the text</summary>
+    </key>
     <key name="continue-lists" type="b">
       <default>true</default>
       <summary>Continue lists when pressing Enter</summary>

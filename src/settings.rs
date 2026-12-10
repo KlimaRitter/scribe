@@ -489,6 +489,13 @@ impl AppSettings {
     );
     prop!(show_sidebar, set_show_sidebar, "show-sidebar", bool, false);
     prop!(show_preview, set_show_preview, "show-preview", bool, false);
+    prop!(
+        show_statistics,
+        set_show_statistics,
+        "show-statistics",
+        bool,
+        false
+    );
     prop!(font_size, set_font_size, "font-size", i32, 16);
     prop!(line_spacing, set_line_spacing, "line-spacing", f64, 1.7);
     prop!(column_width, set_column_width, "column-width", i32, 720);

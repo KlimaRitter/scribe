@@ -392,7 +392,46 @@ fn refresh_doc_tab(
     }
 }
 
+/// Widget name of the statistics label (found again through the window).
+const STATS_LABEL: &str = "scribe-stats";
+
+fn find_named(widget: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_named(&c, name) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+/// Refresh the word count / reading time label, if it is switched on.
+fn update_stats(anchor: &gtk4::Widget, text: &str) {
+    let Some(root) = anchor.root() else { return };
+    let Some(label) =
+        find_named(root.upcast_ref(), STATS_LABEL).and_then(|w| w.downcast::<gtk4::Label>().ok())
+    else {
+        return;
+    };
+    if !label.is_visible() {
+        return;
+    }
+    let s = crate::stats::compute(text);
+    let words = if s.words == 1 {
+        gettext("1 word")
+    } else {
+        gettext("{0} words").replace("{0}", &s.words.to_string())
+    };
+    let read = gettext("{0} min read").replace("{0}", &s.minutes.max(1).to_string());
+    label.set_label(&format!("{words}  ·  {read}"));
+}
+
 fn rebuild_toc(list: &gtk4::ListBox, lines_out: &Rc<RefCell<Vec<i32>>>, text: &str) {
+    update_stats(list.upcast_ref(), text);
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
@@ -827,6 +866,14 @@ impl ScribeWindow {
             .build();
         header.pack_start(&new_tab_button);
 
+        // Menú «Insertar»: tablas, bloques de código, citas, listas…
+        let insert_button = gtk4::MenuButton::builder()
+            .icon_name("insert-object-symbolic")
+            .tooltip_text(gettext("Insert"))
+            .menu_model(&crate::insert_ui::menu_model())
+            .build();
+        header.pack_start(&insert_button);
+
         let menu_button = gtk4::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .primary(true)
@@ -869,6 +916,7 @@ impl ScribeWindow {
 
         let view_section = gio::Menu::new();
         view_section.append(Some(&gettext("Sidebar")), Some("win.toggle-sidebar"));
+        view_section.append(Some(&gettext("Statistics")), Some("win.toggle-statistics"));
         view_section.append(Some(&gettext("Focus Mode")), Some("win.focus-mode"));
         view_section.append(
             Some(&gettext("Typewriter Mode")),
@@ -891,6 +939,19 @@ impl ScribeWindow {
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header);
         toolbar_view.add_top_bar(&tab_bar);
+        // Palabras y tiempo de lectura: oculto salvo que se active en el menú.
+        let stats_label = gtk4::Label::builder()
+            .halign(gtk4::Align::End)
+            .margin_start(12)
+            .margin_end(16)
+            .margin_top(5)
+            .margin_bottom(5)
+            .css_classes(vec!["caption".to_string(), "dim-label".to_string()])
+            .visible(settings.show_statistics())
+            .build();
+        stats_label.set_widget_name(STATS_LABEL);
+        toolbar_view.add_bottom_bar(&stats_label);
+        toolbar_view.set_bottom_bar_style(adw::ToolbarStyle::Flat);
         toolbar_view.set_content(Some(&paned));
 
         let toasts = adw::ToastOverlay::new();
@@ -1671,6 +1732,11 @@ impl ScribeWindow {
             None,
             &settings.focus_mode().to_variant(),
         );
+        let action_statistics = gio::SimpleAction::new_stateful(
+            "toggle-statistics",
+            None,
+            &settings.show_statistics().to_variant(),
+        );
         let action_typewriter = gio::SimpleAction::new_stateful(
             "typewriter-mode",
             None,
@@ -1706,10 +1772,22 @@ impl ScribeWindow {
             window.add_action(a);
         }
         window.add_action(&action_open_recent);
+        let action_insert = gio::SimpleAction::new("insert", Some(glib::VariantTy::STRING));
+        window.add_action(&action_insert);
+        {
+            let active_document = active_document.clone();
+            action_insert.connect_activate(move |_, param| {
+                let (Some(id), Some(doc)) = (param.and_then(|p| p.str()), active_document()) else {
+                    return;
+                };
+                doc.editor.insert(id);
+            });
+        }
         window.add_action(&action_color_scheme);
         window.add_action(&action_sidebar);
         window.add_action(&action_preview);
         window.add_action(&action_focus);
+        window.add_action(&action_statistics);
         window.add_action(&action_typewriter);
 
         // ---- formato: siempre sobre la pestaña activa, resuelta al vuelo ----
@@ -2242,6 +2320,24 @@ impl ScribeWindow {
                             doc.editor.set_typewriter_mode(next);
                         }
                     }
+                }
+            });
+        }
+
+        {
+            let stats_label = stats_label.clone();
+            let settings = settings.clone();
+            let active_document = active_document.clone();
+            action_statistics.connect_activate(move |action, _| {
+                let next = !action
+                    .state()
+                    .and_then(|s| s.get::<bool>())
+                    .unwrap_or(false);
+                action.set_state(&next.to_variant());
+                settings.set_show_statistics(next);
+                stats_label.set_visible(next);
+                if let Some(doc) = active_document() {
+                    update_stats(stats_label.upcast_ref(), &doc.editor.text());
                 }
             });
         }

@@ -29,6 +29,12 @@ mod export_themes;
 mod file_manager;
 #[path = "../src/guardado.rs"]
 mod guardado;
+#[path = "../src/insert.rs"]
+#[allow(dead_code)]
+mod insert;
+#[path = "../src/insert_ui.rs"]
+#[allow(dead_code)]
+mod insert_ui;
 #[path = "../src/markdown_render.rs"]
 mod markdown_render;
 #[path = "../src/markdown_view.rs"]
@@ -44,6 +50,15 @@ mod recovery;
 mod selection_ui;
 #[path = "../src/settings.rs"]
 mod settings;
+#[path = "../src/stats.rs"]
+#[allow(dead_code)]
+mod stats;
+#[path = "../src/table_dialog.rs"]
+#[allow(dead_code)]
+mod table_dialog;
+#[path = "../src/table_edit.rs"]
+#[allow(dead_code)]
+mod table_edit;
 #[path = "../src/window.rs"]
 mod window;
 

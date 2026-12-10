@@ -17,6 +17,8 @@ mod export_pdf;
 mod export_themes;
 mod file_manager;
 mod guardado;
+mod insert;
+mod insert_ui;
 mod markdown_render;
 mod markdown_view;
 mod preferences;
@@ -24,6 +26,9 @@ mod preview;
 mod recovery;
 mod selection_ui;
 mod settings;
+mod stats;
+mod table_dialog;
+mod table_edit;
 mod tema;
 mod window;
 
