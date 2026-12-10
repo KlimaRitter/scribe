@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **"+" on the cell edges**: hover the left or right side of a table near a row
+  line, or its top or bottom near a column line, and a "+" with a guide line
+  appears; one click inserts a row or column there and opens its first cell.
 - **Edit table cells in place**: tables are always painted as a grid, never as
   raw `|` source. Click a cell and type; Tab / Shift+Tab, Enter, the arrow keys
   and Esc move like in a spreadsheet, a new row appears at the end, copy, paste

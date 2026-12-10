@@ -41,6 +41,24 @@ const CSS: &str = "
 .scribe-tablepicker spinbutton { min-width: 0; }
 .scribe-tablepicker button.suggested-action { padding: 5px 18px; }
 .scribe-tablebar { border-radius: 11px; }
+label.scribe-edgeplus {
+    min-width: 20px; min-height: 20px;
+    border-radius: 10px;
+    background: @accent_bg_color; color: @accent_fg_color;
+    font-weight: 800; font-size: 16px; padding: 0;
+    box-shadow: 0 1px 3px alpha(black, 0.28);
+    opacity: 0;
+    transition: opacity 140ms ease, background 120ms ease;
+}
+label.scribe-edgeplus.shown { opacity: 1; }
+label.scribe-edgeplus.hot { background: mix(@accent_bg_color, black, 0.16); }
+box.scribe-edgeguide {
+    background: alpha(@accent_bg_color, 0.65);
+    border-radius: 1px;
+    opacity: 0;
+    transition: opacity 140ms ease;
+}
+box.scribe-edgeguide.shown { opacity: 1; }
 entry.scribe-cell {
     min-height: 0; min-width: 0;
     padding: 0 7px 7px;
@@ -199,7 +217,34 @@ fn perform(view: &MarkdownView, buffer: &gtksourceview5::Buffer, act: Act) {
 // The floating bar
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq)]
+enum EdgeKind {
+    /// Insert a row before this body index.
+    Row,
+    /// Insert a column before this index.
+    Col,
+}
+
+/// A table edge the pointer is near: where a row or column would go.
+#[derive(Clone, Copy, PartialEq)]
+struct Edge {
+    kind: EdgeKind,
+    index: usize,
+    header_line: i32,
+    /// Centre of the "+" circle, in buffer pixels.
+    cx: f32,
+    cy: f32,
+}
+
+const EDGE_REACH: f32 = 9.0;
+const EDGE_SIDE: f32 = 30.0;
+const EDGE_R: f32 = 10.0;
+
 struct Ui {
+    /// The "+" that shows on a row or column edge, and the line it marks.
+    plus: gtk4::Label,
+    guide: gtk4::Box,
+    edge: Cell<Option<Edge>>,
     view: glib::WeakRef<MarkdownView>,
     buffer: glib::WeakRef<gtksourceview5::Buffer>,
     bar: gtk4::Box,
@@ -306,7 +351,22 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     entry.set_width_chars(1);
     view.add_overlay(&entry, 0, 0);
 
+    let plus = gtk4::Label::new(Some("+"));
+    plus.add_css_class("scribe-edgeplus");
+    plus.set_size_request(20, 20);
+    plus.set_can_target(false);
+    plus.set_focusable(false);
+    view.add_overlay(&plus, 0, 0);
+    let guide = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    guide.add_css_class("scribe-edgeguide");
+    guide.set_can_target(false);
+    guide.set_focusable(false);
+    view.add_overlay(&guide, 0, 0);
+
     let ui = Rc::new(Ui {
+        plus,
+        guide,
+        edge: Cell::new(None),
         view: view.downgrade(),
         buffer: buffer.downgrade(),
         bar,
@@ -322,6 +382,7 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     });
     connect_bar(&ui);
     connect_cell_editor(&ui, view);
+    connect_edges(&ui, view);
 
     {
         let ui = ui.clone();
@@ -336,7 +397,10 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     }
     {
         let ui = ui.clone();
-        buffer.connect_changed(move |_| schedule(&ui, 140));
+        buffer.connect_changed(move |_| {
+            hide_edge(&ui);
+            schedule(&ui, 140)
+        });
     }
     {
         let ui = ui.clone();
@@ -1072,6 +1136,14 @@ fn connect_cell_editor(ui: &Rc<Ui>, view: &MarkdownView) {
             };
             let (bx, by) =
                 view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+            if let Some(edge) = ui.edge.get() {
+                let (dx, dy) = (bx as f32 - edge.cx, by as f32 - edge.cy);
+                if dx.abs() <= EDGE_R + 2.0 && dy.abs() <= EDGE_R + 2.0 {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    add_at_edge(&ui, &view, &buffer, edge);
+                    return;
+                }
+            }
             let Some((line, col)) = view.table_cell_at(bx as f32, by as f32) else {
                 return;
             };
@@ -1107,4 +1179,209 @@ fn connect_cell_editor(ui: &Rc<Ui>, view: &MarkdownView) {
         });
     }
     view.add_controller(click);
+}
+
+// ---------------------------------------------------------------------------
+// "+" on the edges of the cells
+// ---------------------------------------------------------------------------
+
+fn hide_edge(ui: &Rc<Ui>) {
+    if ui.edge.take().is_some() {
+        ui.plus.remove_css_class("shown");
+        ui.plus.remove_css_class("hot");
+        ui.guide.remove_css_class("shown");
+    }
+}
+
+/// The row or column edge near buffer point `(px, py)`, if any: a row edge
+/// near the left or right side of a table, a column edge near its top or
+/// bottom.
+fn edge_near(view: &MarkdownView, px: f32, py: f32) -> Option<Edge> {
+    let mut best: Option<(f32, Edge)> = None;
+    for (header_line, xs, ys) in view.table_boxes() {
+        let (left, right) = (*xs.first()?, *xs.last()?);
+        let (top, bottom) = (*ys.first()?, *ys.last()?);
+        if px < left - EDGE_R - 4.0
+            || px > right + EDGE_R + 4.0
+            || py < top - EDGE_R - 4.0
+            || py > bottom + EDGE_R + 4.0
+        {
+            continue;
+        }
+        let mut consider = |dist: f32, edge: Edge| {
+            if dist <= EDGE_REACH && best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, edge));
+            }
+        };
+        // Row edges: only on a body boundary (the header stays on top).
+        let near_left = px - left < EDGE_SIDE;
+        let near_right = right - px < EDGE_SIDE;
+        if near_left || near_right {
+            let cx = if near_left { left } else { right };
+            for (i, y) in ys.iter().enumerate().skip(1) {
+                consider(
+                    (py - y).abs(),
+                    Edge {
+                        kind: EdgeKind::Row,
+                        index: i,
+                        header_line,
+                        cx,
+                        cy: *y,
+                    },
+                );
+            }
+        }
+        // Column edges.
+        let near_top = py - top < EDGE_SIDE;
+        let near_bottom = bottom - py < EDGE_SIDE;
+        if near_top || near_bottom {
+            let cy = if near_top { top } else { bottom };
+            for (j, x) in xs.iter().enumerate() {
+                consider(
+                    (px - x).abs(),
+                    Edge {
+                        kind: EdgeKind::Col,
+                        index: j,
+                        header_line,
+                        cx: *x,
+                        cy,
+                    },
+                );
+            }
+        }
+        // The corners belong to the row edges; give columns a little slack.
+        let _ = (right, bottom);
+    }
+    best.map(|(_, e)| e)
+}
+
+fn show_edge(ui: &Rc<Ui>, view: &MarkdownView, edge: Edge, hot: bool) {
+    let Some((_, xs, ys)) = view
+        .table_boxes()
+        .into_iter()
+        .find(|(l, _, _)| *l == edge.header_line)
+    else {
+        return;
+    };
+    let (left, right) = (xs[0], *xs.last().unwrap());
+    let (top, bottom) = (ys[0], *ys.last().unwrap());
+    if ui.edge.get() != Some(edge) {
+        ui.plus.set_size_request(20, 20);
+        view.move_overlay(
+            &ui.plus,
+            (edge.cx - EDGE_R) as i32,
+            (edge.cy - EDGE_R) as i32,
+        );
+        match edge.kind {
+            EdgeKind::Row => {
+                ui.guide.set_size_request((right - left) as i32, 2);
+                view.move_overlay(&ui.guide, left as i32, (edge.cy - 1.0) as i32);
+            }
+            EdgeKind::Col => {
+                ui.guide.set_size_request(2, (bottom - top) as i32);
+                view.move_overlay(&ui.guide, (edge.cx - 1.0) as i32, top as i32);
+            }
+        }
+    }
+    ui.edge.set(Some(edge));
+    ui.plus.add_css_class("shown");
+    ui.guide.add_css_class("shown");
+    if hot {
+        ui.plus.add_css_class("hot");
+    } else {
+        ui.plus.remove_css_class("hot");
+    }
+}
+
+fn connect_edges(ui: &Rc<Ui>, view: &MarkdownView) {
+    let motion = gtk4::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let weak = Rc::downgrade(ui);
+        let view_w = view.downgrade();
+        motion.connect_motion(move |ctl, x, y| {
+            let (Some(ui), Some(view)) = (weak.upgrade(), view_w.upgrade()) else {
+                return;
+            };
+            // Dragging a selection is not hovering.
+            if ctl
+                .current_event_state()
+                .contains(gdk::ModifierType::BUTTON1_MASK)
+            {
+                hide_edge(&ui);
+                return;
+            }
+            let (bx, by) =
+                view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+            let (bx, by) = (bx as f32, by as f32);
+            // Keep the current edge while the pointer is on its circle.
+            if let Some(cur) = ui.edge.get() {
+                let on = (bx - cur.cx).abs() <= EDGE_R + 2.0 && (by - cur.cy).abs() <= EDGE_R + 2.0;
+                if on {
+                    show_edge(&ui, &view, cur, true);
+                    return;
+                }
+            }
+            match edge_near(&view, bx, by) {
+                Some(edge) => {
+                    let hot = (bx - edge.cx).abs() <= EDGE_R + 2.0
+                        && (by - edge.cy).abs() <= EDGE_R + 2.0;
+                    show_edge(&ui, &view, edge, hot);
+                }
+                None => hide_edge(&ui),
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(ui);
+        motion.connect_leave(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                hide_edge(&ui);
+            }
+        });
+    }
+    view.add_controller(motion);
+}
+
+/// Insert the row or column at `edge`, then put the entry into the new cell.
+fn add_at_edge(ui: &Rc<Ui>, view: &MarkdownView, buffer: &gtksourceview5::Buffer, edge: Edge) {
+    commit(ui, view, buffer, Step::Stay);
+    let text = buffer_text(buffer);
+    let Some(iter) = buffer.iter_at_line(edge.header_line) else {
+        return;
+    };
+    let at = byte_of(&text, iter.offset());
+    let Some(block) = blocks::block_at(&text, at).filter(|b| b.kind == BlockKind::Table) else {
+        return;
+    };
+    let Some(mut table) = Table::parse(&text[block.start..block.end]) else {
+        return;
+    };
+    let target = match edge.kind {
+        EdgeKind::Row => {
+            let i = edge.index.clamp(1, table.rows.len());
+            table.insert_row(i);
+            (i, 0)
+        }
+        EdgeKind::Col => {
+            let j = edge.index.min(table.cols());
+            table.insert_col(j);
+            (0, j)
+        }
+    };
+    let md = table.to_markdown();
+    let span = cell_span(&md, target.0, target.1).map_or(0, |s| s.0);
+    let edit = TextEdit {
+        start: block.start,
+        end: block.end,
+        replacement: md,
+        select: (span, span),
+    };
+    ui.busy.set(true);
+    apply_quiet(buffer, &text, &edit);
+    ui.busy.set(false);
+    ui.select_all.set(false);
+    ui.active.set(None);
+    hide_edge(ui);
+    refresh(ui);
 }

@@ -1293,6 +1293,55 @@ mod imp {
             Some((x0, top, x1 - x0, alto))
         }
 
+        /// Every painted table as `(header line, column x boundaries, row y
+        /// boundaries)` in buffer pixels. `ys` has one more entry than the
+        /// table has rows (header and body).
+        pub(super) fn table_boxes(&self) -> Vec<(i32, Vec<f32>, Vec<f32>)> {
+            let ornaments = self.ornaments.borrow();
+            if ornaments.is_empty() || self.stale() {
+                return Vec::new();
+            }
+            let (left, right) = self.column();
+            let max_w = (right - left - BLOCK_PADDING * 2.0).max(0.0);
+            let advance = self.cell_advance();
+            if advance <= 0.0 || max_w <= 0.0 {
+                return Vec::new();
+            }
+            let column_cells = max_w / advance;
+            let mut out = Vec::new();
+            for ornament in ornaments.iter() {
+                let Ornament::TableCanvas { columns, rows, .. } = ornament else {
+                    continue;
+                };
+                let Some(layout) = canvas_layout(columns, rows, column_cells) else {
+                    continue;
+                };
+                let mut xs = Vec::with_capacity(layout.col_widths.len() + 1);
+                let mut x = left + BLOCK_PADDING;
+                for w in &layout.col_widths {
+                    xs.push(x);
+                    x += w * advance;
+                }
+                xs.push(x);
+                let mut ys = Vec::with_capacity(rows.len() + 1);
+                let mut bottom = 0.0;
+                for row in rows {
+                    let Some((top, alto)) = self.line_extent(row.line as i32) else {
+                        ys.clear();
+                        break;
+                    };
+                    ys.push(top);
+                    bottom = top + alto;
+                }
+                if ys.is_empty() {
+                    continue;
+                }
+                ys.push(bottom);
+                out.push((rows[0].line as i32, xs, ys));
+            }
+            out
+        }
+
         pub(super) fn table_cell_at(&self, x: f32, y: f32) -> Option<(i32, usize)> {
             for (line, xs) in self.canvas_rows() {
                 let Some((top, alto)) = self.line_extent(line) else {
@@ -1841,6 +1890,12 @@ impl MarkdownView {
     /// `col` in the painted table row on source line `line`.
     pub fn table_cell_rect(&self, line: i32, col: usize) -> Option<(f32, f32, f32, f32)> {
         self.imp().table_cell_rect(line, col)
+    }
+
+    /// Every painted table as `(header line, column x boundaries, row y
+    /// boundaries)`, in buffer coordinates.
+    pub fn table_boxes(&self) -> Vec<(i32, Vec<f32>, Vec<f32>)> {
+        self.imp().table_boxes()
     }
 
     /// The painted table cell under buffer point `(x, y)`, as `(source line,
