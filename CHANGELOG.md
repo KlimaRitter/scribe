@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tables in the MarkText style**: a size picker (hover grid, "rows × columns",
+  OK) for new tables from Insert, `/table` and Ctrl+Shift+E; a floating bar over
+  the table under the cursor with + Row, + Column, align column left, centre or
+  right, Edit and Delete table; Tab / Shift+Tab step through the cells and Tab in
+  the last cell adds a row, keeping the Markdown aligned.
 - **Selection toolbar**: a floating bar above the selected text with bold,
   italic, underline, strikethrough, highlight, inline code, link, image and
   clear formatting. The buttons show which formats are active and toggle them,
@@ -38,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A table whose body rows are all empty (a fresh table) lost those rows in the
+  rendered grid; they are drawn now.
+- A table whose body rows are all empty (a fresh table) lost those rows in the
+  rendered grid; they are drawn now.
 - The closed search bar no longer adds about 11 px under the headerbar.
 
 ### Changed

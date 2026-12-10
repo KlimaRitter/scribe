@@ -35,6 +35,8 @@ mod table_dialog;
 #[path = "../src/table_edit.rs"]
 #[allow(dead_code)]
 mod table_edit;
+#[path = "../src/table_ui.rs"]
+mod table_ui;
 
 use editor::Editor;
 use gtk4::prelude::*;

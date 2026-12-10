@@ -1274,7 +1274,9 @@ fn table_plan(text: &str, rows: &[(usize, usize)], lines: &LineIndex) -> Option<
             let cells = row_cells(&text[ls..le]);
             (ls, le, cells)
         })
-        .filter(|(_, _, cells)| !cells.is_empty())
+        // A row of only empty cells (`|   |   |`, what a fresh table is made
+        // of) has no cells to paint but is still a row of the table.
+        .filter(|(ls, le, cells)| !cells.is_empty() || text[*ls..*le].contains('|'))
         .collect();
     Some(TablePlan {
         bounds,
@@ -3187,6 +3189,24 @@ mod tests {
             "el tramo **Nutri** pinta en negrita"
         );
         assert_eq!(texto(&rows[1].cells[1]), "G000952966_Nutri.pdf");
+    }
+
+    #[test]
+    fn una_fila_de_celdas_vacias_sigue_siendo_una_fila_del_lienzo() {
+        // Una tabla recién insertada (`|   |   |`) no tiene texto que pintar,
+        // pero sus filas deben existir: antes desaparecían del lienzo.
+        let text = "| Informe | Archivo |\n|---|---|\n\
+                    | **Nutri** (Test) | G000952966_Nutri.pdf |\n\
+                    |   |   |\n|   |   |\n";
+        let ornaments = analyze(text).ornaments;
+        let Some(Ornament::TableCanvas { rows, .. }) = ornaments
+            .iter()
+            .find(|o| matches!(o, Ornament::TableCanvas { .. }))
+        else {
+            panic!("debería haber lienzo: {ornaments:?}");
+        };
+        assert_eq!(rows.len(), 4, "cabecera, una fila con texto y dos vacías");
+        assert!(rows[2].cells.is_empty() && rows[3].cells.is_empty());
     }
 
     #[test]

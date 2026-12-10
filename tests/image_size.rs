@@ -38,6 +38,8 @@ mod table_dialog;
 #[path = "../src/table_edit.rs"]
 #[allow(dead_code)]
 mod table_edit;
+#[path = "../src/table_ui.rs"]
+mod table_ui;
 
 use gtk4::glib;
 use gtk4::prelude::*;

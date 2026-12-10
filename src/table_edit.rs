@@ -230,6 +230,104 @@ impl Table {
     }
 }
 
+// ---- cursor <-> cell ---------------------------------------------------------
+
+/// Byte offsets of the unescaped `|` in one line.
+fn pipe_positions(line: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut escaped = false;
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The `(row, column)` of the cell under byte `offset` of a table block's
+/// source. Row 0 is the header; the delimiter line counts as the header, so
+/// the first body row is row 1, matching [`Table::rows`].
+pub fn cell_at(src: &str, offset: usize) -> Option<(usize, usize)> {
+    let offset = offset.min(src.len());
+    let mut start = 0;
+    for (n, line) in src.split('\n').enumerate() {
+        let end = start + line.len();
+        if !line.trim().is_empty() && (offset <= end || end >= src.len()) {
+            let rel = offset.saturating_sub(start).min(line.len());
+            let before = pipe_positions(line).iter().filter(|&&p| p < rel).count();
+            let lead = usize::from(line.trim_start().starts_with('|'));
+            // Line 0 is the header, line 1 its delimiter, then the body rows.
+            let row = n.saturating_sub(1);
+            return Some((row, before.saturating_sub(lead)));
+        }
+        start = end + 1;
+    }
+    None
+}
+
+/// Byte range of the text inside cell `(row, col)` of `md` (as written by
+/// [`Table::to_markdown`]); an empty cell gives an empty range in its middle.
+pub fn cell_span(md: &str, row: usize, col: usize) -> Option<(usize, usize)> {
+    let line_no = if row == 0 { 0 } else { row + 1 };
+    let mut start = 0;
+    for (n, line) in md.split('\n').enumerate() {
+        if n == line_no {
+            let pipes = pipe_positions(line);
+            let (a, b) = (*pipes.get(col)? + 1, *pipes.get(col + 1)?);
+            let inner = &line[a..b];
+            let lead = inner.len() - inner.trim_start().len();
+            let body = inner.trim();
+            return Some(if body.is_empty() {
+                // Empty cell: park the caret one space in, not against the pipe.
+                let mid = a + (inner.len() / 2).min(inner.len());
+                (start + mid, start + mid)
+            } else {
+                (start + a + lead, start + a + lead + body.len())
+            });
+        }
+        start += line.len() + 1;
+    }
+    None
+}
+
+impl Table {
+    /// Set the alignment of one column.
+    pub fn set_align(&mut self, col: usize, align: Align) -> bool {
+        match self.align.get_mut(col) {
+            Some(a) if *a != align => {
+                *a = align;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The cell after `(row, col)` in reading order, or before it. `None`
+    /// past the last cell forwards / before the first cell backwards.
+    pub fn step(&self, row: usize, col: usize, back: bool) -> Option<(usize, usize)> {
+        let cols = self.cols();
+        if back {
+            if col > 0 {
+                Some((row, col - 1))
+            } else if row > 0 {
+                Some((row - 1, cols - 1))
+            } else {
+                None
+            }
+        } else if col + 1 < cols {
+            Some((row, col + 1))
+        } else if row + 1 < self.rows.len() {
+            Some((row + 1, 0))
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,5 +437,46 @@ mod tests {
         assert_eq!(t.rows.len(), 4);
         assert_eq!(t.rows[3], vec!["e", "f"]);
         assert!(!t.paste_tsv(1, 0, "single value"));
+    }
+
+    #[test]
+    fn cursor_maps_to_a_cell_and_back() {
+        let t = Table::parse(SRC).unwrap();
+        let md = t.to_markdown();
+        let lines: Vec<&str> = md.lines().collect();
+        let line_start = |n: usize| lines[..n].iter().map(|l| l.len() + 1).sum::<usize>();
+        for row in 0..t.rows.len() {
+            for col in 0..t.cols() {
+                let (a, b) = cell_span(&md, row, col).unwrap();
+                assert_eq!(cell_at(&md, a), Some((row, col)), "row {row} col {col}");
+                assert_eq!(&md[a..b], t.rows[row][col].trim());
+            }
+        }
+        // The delimiter line belongs to the header.
+        assert_eq!(cell_at(&md, line_start(1) + 3), Some((0, 0)));
+        // Escaped pipes do not start a new cell.
+        let esc = Table::parse("| a | b |\n| --- | --- |\n| x \\| y | z |").unwrap();
+        let m = esc.to_markdown();
+        let (a, _) = cell_span(&m, 1, 1).unwrap();
+        assert_eq!(cell_at(&m, a), Some((1, 1)));
+    }
+
+    #[test]
+    fn empty_cells_get_a_caret_position_inside() {
+        let t = Table::blank(1, 2);
+        let md = t.to_markdown();
+        let (a, b) = cell_span(&md, 1, 1).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(cell_at(&md, a), Some((1, 1)));
+    }
+
+    #[test]
+    fn stepping_walks_cells_in_reading_order() {
+        let t = Table::blank(2, 2);
+        assert_eq!(t.step(0, 0, false), Some((0, 1)));
+        assert_eq!(t.step(0, 1, false), Some((1, 0)));
+        assert_eq!(t.step(2, 1, false), None);
+        assert_eq!(t.step(1, 0, true), Some((0, 1)));
+        assert_eq!(t.step(0, 0, true), None);
     }
 }

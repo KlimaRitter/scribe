@@ -29,6 +29,7 @@ mod settings;
 mod stats;
 mod table_dialog;
 mod table_edit;
+mod table_ui;
 mod tema;
 mod window;
 

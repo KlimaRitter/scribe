@@ -51,12 +51,13 @@ syntax.
 
 ## The table editor is a dialog, not an in-place grid
 
-Tables stay Markdown in the buffer (see the first paragraph). The editor for
-them is a separate window with a grid of entries that reads the table block,
-lets the user change it, and writes it back as aligned Markdown in one undoable
-edit. Editing cells directly inside the text view would need a second source
-of truth for the cell contents and a layout of its own, which the plain-text
-buffer is built to avoid.
+Tables stay Markdown in the buffer (see the first paragraph). There is no
+second copy of the cell contents: every table action (the size picker, the
+floating bar over a table, Tab between cells, the dialog) reads the table block
+into a `Table`, changes it and writes it back as aligned Markdown in one
+undoable edit. The cursor's row stays plain text, so typing in a cell is
+ordinary text editing. The dialog (Ctrl+Shift+E) is the advanced route: delete
+or move rows and columns, paste a whole spreadsheet range.
 
 ## The PDF comes from GTK and cairo
 

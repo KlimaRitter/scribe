@@ -2106,6 +2106,7 @@ impl Editor {
         editor.connect_signals();
         crate::selection_ui::install(&editor.view, &editor.buffer);
         crate::insert_ui::install(&editor.view, &editor.buffer);
+        crate::table_ui::install(&editor.view, &editor.buffer);
         editor
     }
 

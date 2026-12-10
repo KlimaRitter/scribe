@@ -89,7 +89,16 @@ fn cursor_byte(buffer: &gtksourceview5::Buffer, text: &str) -> usize {
 /// Perform one insertion at the cursor / selection.
 pub fn run(view: &MarkdownView, buffer: &gtksourceview5::Buffer, kind: Insert) {
     match kind {
-        Insert::Table => edit_table(view, buffer),
+        Insert::Table => {
+            // Inside a table the dialog edits it; elsewhere a size is asked.
+            let text = buffer_text(buffer);
+            let at = cursor_byte(buffer, &text);
+            if blocks::block_at(&text, at).is_some_and(|b| b.kind == BlockKind::Table) {
+                edit_table(view, buffer);
+            } else {
+                crate::table_ui::pick_size(view, buffer);
+            }
+        }
         Insert::Emoji => {
             view.grab_focus();
             view.emit_by_name::<()>("insert-emoji", &[]);
@@ -146,23 +155,7 @@ pub fn edit_table(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
                 apply_edit(&buffer, &view, &text, &edit);
             });
         }
-        None => {
-            table_dialog::open(&parent, Table::blank(2, 3), move |table| {
-                let (Some(view), Some(buffer)) = (view_w.upgrade(), buffer_w.upgrade()) else {
-                    return;
-                };
-                let text = buffer_text(&buffer);
-                let at = at.min(text.len());
-                let md = table.to_markdown();
-                let caret = md.len();
-                apply_edit(
-                    &buffer,
-                    &view,
-                    &text,
-                    &insert::place_block(&text, at, &md, caret),
-                );
-            });
-        }
+        None => crate::table_ui::pick_size(view, buffer),
     }
 }
 
