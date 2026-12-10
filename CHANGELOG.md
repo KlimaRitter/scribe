@@ -5,6 +5,27 @@ All notable changes to Scribe will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Selection toolbar**: a floating bar above the selected text with bold,
+  italic, underline, strikethrough, highlight, inline code, link, image and
+  clear formatting. The buttons show which formats are active and toggle them,
+  so a second click removes the markers again. Multi-line selections are
+  formatted line by line and keep list, quote and heading syntax intact.
+- **Block menu**: a handle in the left margin of the block under the cursor
+  (`¶`, `H2`, `•`…) opens Duplicate, Turn Into (paragraph, headings 1 to 6,
+  quote, bulleted, numbered and task list, code block), New Paragraph and
+  Delete. Shortcuts: Ctrl+Shift+D, Ctrl+Shift+Enter, Ctrl+Shift+Backspace.
+- **Underline and highlight**: `<u>…</u>` and `<mark>…</mark>` are rendered in
+  the editor. Shortcuts: Ctrl+U, Ctrl+Shift+X (strikethrough), Ctrl+Shift+H.
+
+### Changed
+
+- Ctrl+B, Ctrl+I and Ctrl+K now toggle the format on a selection instead of
+  always adding markers.
+
 ## [0.3.52] - 2026-12-07
 
 Thank you [@pivica](https://github.com/pivica) for fixing the reload from

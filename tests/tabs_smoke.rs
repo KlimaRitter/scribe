@@ -14,6 +14,9 @@
 #[path = "../src/tema.rs"]
 mod tema;
 
+#[path = "../src/blocks.rs"]
+#[allow(dead_code)]
+mod blocks;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/export_css.rs"]
@@ -36,6 +39,9 @@ mod preferences;
 mod preview;
 #[path = "../src/recovery.rs"]
 mod recovery;
+#[path = "../src/selection_ui.rs"]
+#[allow(dead_code)]
+mod selection_ui;
 #[path = "../src/settings.rs"]
 mod settings;
 #[path = "../src/window.rs"]

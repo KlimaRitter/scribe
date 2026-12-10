@@ -17,12 +17,18 @@
 #[path = "../src/tema.rs"]
 mod tema;
 
+#[path = "../src/blocks.rs"]
+#[allow(dead_code)]
+mod blocks;
 #[path = "../src/editor.rs"]
 mod editor;
 #[path = "../src/markdown_render.rs"]
 mod markdown_render;
 #[path = "../src/markdown_view.rs"]
 mod markdown_view;
+#[path = "../src/selection_ui.rs"]
+#[allow(dead_code)]
+mod selection_ui;
 #[path = "../src/settings.rs"]
 mod settings;
 

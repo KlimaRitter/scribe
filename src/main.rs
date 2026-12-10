@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod arranque;
+mod blocks;
 mod editor;
 mod export_css;
 mod export_pdf;
@@ -21,6 +22,7 @@ mod markdown_view;
 mod preferences;
 mod preview;
 mod recovery;
+mod selection_ui;
 mod settings;
 mod tema;
 mod window;

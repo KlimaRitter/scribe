@@ -286,6 +286,11 @@ fn build_tags() -> gtk4::TextTagTable {
         .strikethrough(true)
         .build());
     add(gtk4::TextTag::builder()
+        .name("underline")
+        .underline(pango::Underline::Single)
+        .build());
+    add(gtk4::TextTag::builder().name("highlight").build());
+    add(gtk4::TextTag::builder()
         .name("code")
         .family("monospace")
         .scale(0.9)
@@ -430,6 +435,11 @@ fn apply_theme(tags: &gtk4::TextTagTable, view: &MarkdownView, dark: bool) {
 
     // Las citas y los bloques de código no llevan fondo de párrafo: su caja
     // y su barra se dibujan, que permite esquinas redondeadas y márgenes.
+    // Texto marcado (`<mark>`): amarillo suave, más tenue en oscuro.
+    if let Some(tag) = tags.lookup("highlight") {
+        let alpha = if dark { 0.30 } else { 0.45 };
+        tag.set_background_rgba(Some(&rgba(0xFFD43B, alpha)));
+    }
     set("code", Some(&tema.codigo));
     set("tablecode", Some(&tema.codigo));
     set("codeblock", Some(&tema.bloque_codigo));
@@ -2094,6 +2104,7 @@ impl Editor {
             menu_ortografia,
         };
         editor.connect_signals();
+        crate::selection_ui::install(&editor.view, &editor.buffer);
         editor
     }
 
@@ -2882,6 +2893,18 @@ impl Editor {
 
     /// Envuelve la selección con un marcador (`**`, `*`, `` ` ``…).
     pub fn wrap_selection(&self, marker: &str) {
+        // With a selection the shortcut toggles (same as the toolbar buttons).
+        let kind = match marker {
+            "**" => Some(crate::blocks::Inline::Bold),
+            "*" => Some(crate::blocks::Inline::Italic),
+            "`" => Some(crate::blocks::Inline::Code),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            if crate::selection_ui::toggle_format(&self.buffer, &self.view, kind) {
+                return;
+            }
+        }
         let (mut start, mut end) = match self.buffer.selection_bounds() {
             Some(bounds) => bounds,
             None => {

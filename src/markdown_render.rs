@@ -1696,6 +1696,8 @@ pub fn analyze(text: &str) -> Analysis {
     let mut unclosed_fences: Vec<UnclosedFence> = Vec::new();
     let mut list_depth = 0usize;
     let mut table_depth = 0usize;
+    // `<u>` / `<mark>` abiertos en la pasada: (tag, offset tras la apertura).
+    let mut open_html_formats: Vec<(&'static str, usize)> = Vec::new();
     let mut pending_tables: Vec<PendingTable> = Vec::new();
 
     for (event, range) in Parser::new_ext(text, opts).into_offset_iter() {
@@ -2063,6 +2065,21 @@ pub fn analyze(text: &str) -> Analysis {
                     });
                 } else {
                     spans.push(style(range.start, trim_nl(text, range.end), "html"));
+                    // `<u>…</u>` y `<mark>…</mark>`: el texto de en medio se
+                    // subraya o se marca (la barra de selección los escribe).
+                    if let Some((name, opening)) = inline_html_format(&text[range.start..range.end])
+                    {
+                        if opening {
+                            open_html_formats.push((name, range.end));
+                        } else if let Some(i) =
+                            open_html_formats.iter().rposition(|(n, _)| *n == name)
+                        {
+                            let (_, from) = open_html_formats.remove(i);
+                            if from < range.start && !text[from..range.start].contains("\n\n") {
+                                spans.push(style(from, range.start, name));
+                            }
+                        }
+                    }
                     // `<iframe src="…/embed/ID">`: lo que hay dentro es una
                     // tarjeta de vídeo, no HTML suelto.
                     if let Some(id) = iframe_video_id(&text[range.start..range.end]) {
@@ -2255,6 +2272,17 @@ fn desplazar_offsets(analysis: &mut Analysis, desplazamiento: usize) {
 // ---------------------------------------------------------------------------
 // Alineado de tablas
 // ---------------------------------------------------------------------------
+
+/// `<u>`, `</u>`, `<mark>` y `</mark>`: devuelve el tag de estilo y si abre.
+fn inline_html_format(src: &str) -> Option<(&'static str, bool)> {
+    match src.trim() {
+        "<u>" => Some(("underline", true)),
+        "</u>" => Some(("underline", false)),
+        "<mark>" => Some(("highlight", true)),
+        "</mark>" => Some(("highlight", false)),
+        _ => None,
+    }
+}
 
 /// ¿Es este fragmento un `<br>` de HTML? Acepta `<br>`, `<br/>`, `<br />` y
 /// cualquier combinación de mayúsculas/minúsculas. No acepta atributos
@@ -2591,6 +2619,9 @@ mod tests {
     #[test]
     fn negrita_y_cursiva() {
         assert_eq!(find(&spans("un **texto**\n"), "bold").len(), 1);
+        let u = spans("a <u>sub</u> y <mark>marca</mark> z\n");
+        assert_eq!(find(&u, "underline").len(), 1);
+        assert_eq!(find(&u, "highlight").len(), 1);
         assert_eq!(
             syntax("un **texto** y *otro*\n"),
             vec![
