@@ -207,6 +207,20 @@ pub fn rewrite_image_alt(
 /// Relleno vertical interior de una fila pintada del lienzo de tabla, en
 /// píxeles. El editor lo suma al alto del hueco de cada fila colapsada.
 pub const CANVAS_ROW_PAD: f32 = 6.0;
+
+static TABLES_AS_CANVAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draw every table as a painted canvas (cells in boxes, never source text),
+/// which is what the in-place cell editor sits on. Off by default so the
+/// plain-text grid stays what a bare `analyze` returns.
+pub fn set_tables_as_canvas(on: bool) {
+    TABLES_AS_CANVAS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`set_tables_as_canvas`].
+pub fn tables_as_canvas() -> bool {
+    TABLES_AS_CANVAS.load(std::sync::atomic::Ordering::Relaxed)
+}
 /// Relleno horizontal interior de una celda pintada del lienzo, en píxeles.
 pub const CANVAS_CELL_PAD: f32 = 7.0;
 
@@ -1362,12 +1376,19 @@ impl TablePlan {
             .map(|(i, (row_start, _, cells))| CanvasRow {
                 line: lines.line_of(*row_start),
                 header: i == 0,
-                cells: cells
-                    .iter()
-                    .map(|cell| {
-                        parse_cell_segments(&text[row_start + cell.start..row_start + cell.end])
-                    })
-                    .collect(),
+                // One entry per column: empty cells are not in `cells`, and
+                // dropping them would shift the rest one column left.
+                cells: {
+                    let mut by_column = vec![Vec::new(); self.columns.len()];
+                    for cell in cells {
+                        if let Some(slot) = by_column.get_mut(cell.column) {
+                            *slot = parse_cell_segments(
+                                &text[row_start + cell.start..row_start + cell.end],
+                            );
+                        }
+                    }
+                    by_column
+                },
             })
             .collect();
         let (first, last) = (rows.first()?.line, rows.last()?.line);
@@ -2129,7 +2150,7 @@ pub fn analyze(text: &str) -> Analysis {
     let mut rejillas_inviables = Vec::new();
     for pending in pending_tables {
         let (pads, inviable) = pending.plan.pads(text, &shrunk);
-        if inviable {
+        if inviable || tables_as_canvas() {
             // Ninguna fila cabe en la geometría del delimitador: la rejilla
             // sería un abanico de líneas sobre el texto. En su lugar la tabla
             // se pinta como lienzo (celdas con texto envuelto por columna).
@@ -3206,7 +3227,8 @@ mod tests {
             panic!("debería haber lienzo: {ornaments:?}");
         };
         assert_eq!(rows.len(), 4, "cabecera, una fila con texto y dos vacías");
-        assert!(rows[2].cells.is_empty() && rows[3].cells.is_empty());
+        assert!(rows[2].cells.iter().all(|c| c.is_empty()));
+        assert!(rows[3].cells.iter().all(|c| c.is_empty()));
     }
 
     #[test]

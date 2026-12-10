@@ -12,7 +12,7 @@
 use gettextrs::gettext;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -41,6 +41,15 @@ const CSS: &str = "
 .scribe-tablepicker spinbutton { min-width: 0; }
 .scribe-tablepicker button.suggested-action { padding: 5px 18px; }
 .scribe-tablebar { border-radius: 11px; }
+entry.scribe-cell {
+    min-height: 0; min-width: 0;
+    padding: 0 7px 7px;
+    border: none; border-radius: 0;
+    background: mix(@view_bg_color, @accent_bg_color, 0.10);
+    box-shadow: inset 0 0 0 2px @accent_bg_color;
+    outline: none;
+}
+entry.scribe-cell > text { padding: 0; }
 .scribe-tablebar button.scribe-selbtn { min-width: 30px; }
 .scribe-tablebar button.scribe-selbtn.wide { padding: 0 10px; font-size: 13px; font-weight: 600; }
 .scribe-tablebar button.scribe-selbtn.danger:hover { background: alpha(@destructive_bg_color, 0.16); color: @destructive_color; }
@@ -120,7 +129,8 @@ fn write_back(
         let base = crate::selection_ui::chars_before(&here.text, here.block.start);
         let a = base + crate::selection_ui::chars_before(&md, span.0);
         let b = base + crate::selection_ui::chars_before(&md, span.1);
-        buffer.select_range(&buffer.iter_at_offset(b), &buffer.iter_at_offset(a));
+        let _ = b;
+        buffer.place_cursor(&buffer.iter_at_offset(a));
         view.grab_focus();
         return;
     }
@@ -128,7 +138,7 @@ fn write_back(
         start: here.block.start,
         end: here.block.end,
         replacement: md,
-        select: span,
+        select: (span.0, span.0),
     };
     apply_edit(buffer, view, &here.text, &edit);
 }
@@ -186,28 +196,6 @@ fn perform(view: &MarkdownView, buffer: &gtksourceview5::Buffer, act: Act) {
 }
 
 // ---------------------------------------------------------------------------
-// Tab / Shift+Tab
-// ---------------------------------------------------------------------------
-
-fn tab_in_table(view: &MarkdownView, buffer: &gtksourceview5::Buffer, back: bool) -> bool {
-    let Some(here) = table_here(buffer) else {
-        return false;
-    };
-    let mut table = here.table.clone();
-    let target = match table.step(here.row, here.col, back) {
-        Some(t) => t,
-        None if back => (here.row, here.col),
-        None => {
-            let at = table.rows.len();
-            table.insert_row(at);
-            (at, 0)
-        }
-    };
-    write_back(view, buffer, &here, &table, target);
-    true
-}
-
-// ---------------------------------------------------------------------------
 // The floating bar
 // ---------------------------------------------------------------------------
 
@@ -217,6 +205,20 @@ struct Ui {
     bar: gtk4::Box,
     buttons: Vec<(Act, gtk4::Button)>,
     generation: Cell<u32>,
+    /// The in-place cell editor, laid over the painted cell.
+    entry: gtk4::Entry,
+    /// Which cell the entry is showing.
+    active: Cell<Option<(usize, usize)>>,
+    /// Setting the entry's text from code is not an edit.
+    loading: Cell<bool>,
+    /// A commit is writing to the buffer; focus changes are not user moves.
+    busy: Cell<bool>,
+    commit_generation: Cell<u32>,
+    /// The cell text the entry was last loaded with or committed. A cell that
+    /// differs from it changed behind the entry's back (undo, reload).
+    loaded: RefCell<String>,
+    /// How the entry takes focus: everything selected, or caret at the end.
+    select_all: Cell<bool>,
 }
 
 fn text_button(label: &str, tooltip: &str) -> gtk4::Button {
@@ -296,14 +298,30 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
     add(Act::Delete, delete, &bar);
     view.add_overlay(&bar, 0, 0);
 
+    let entry = gtk4::Entry::new();
+    entry.add_css_class("scribe-cell");
+    entry.set_has_frame(false);
+    entry.set_visible(false);
+    entry.set_max_width_chars(1);
+    entry.set_width_chars(1);
+    view.add_overlay(&entry, 0, 0);
+
     let ui = Rc::new(Ui {
         view: view.downgrade(),
         buffer: buffer.downgrade(),
         bar,
         buttons,
         generation: Cell::new(0),
+        entry,
+        active: Cell::new(None),
+        loading: Cell::new(false),
+        busy: Cell::new(false),
+        commit_generation: Cell::new(0),
+        loaded: RefCell::new(String::new()),
+        select_all: Cell::new(true),
     });
     connect_bar(&ui);
+    connect_cell_editor(&ui, view);
 
     {
         let ui = ui.clone();
@@ -328,32 +346,6 @@ pub fn install(view: &MarkdownView, buffer: &gtksourceview5::Buffer) {
         let ui = ui.clone();
         view.connect_map(move |_| schedule(&ui, 200));
     }
-
-    // Tab walks the cells. Capture phase, so the text view never sees it.
-    let keys = gtk4::EventControllerKey::new();
-    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    {
-        let view_w = view.downgrade();
-        let buffer_w = buffer.downgrade();
-        keys.connect_key_pressed(move |_, key, _, state| {
-            let back = key == gdk::Key::ISO_Left_Tab
-                || (key == gdk::Key::Tab && state.contains(gdk::ModifierType::SHIFT_MASK));
-            if (key != gdk::Key::Tab && !back)
-                || state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
-            {
-                return glib::Propagation::Proceed;
-            }
-            let (Some(view), Some(buffer)) = (view_w.upgrade(), buffer_w.upgrade()) else {
-                return glib::Propagation::Proceed;
-            };
-            if tab_in_table(&view, &buffer, back) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    view.add_controller(keys);
 }
 
 fn schedule(ui: &Rc<Ui>, delay_ms: u64) {
@@ -389,6 +381,7 @@ fn refresh(ui: &Rc<Ui>) {
     let here = if selecting { None } else { table_here(&buffer) };
     let Some(here) = here else {
         set_shown(&ui.bar, false);
+        hide_editor(ui, &view);
         return;
     };
 
@@ -420,8 +413,17 @@ fn refresh(ui: &Rc<Ui>) {
         let bottom = view.iter_location(&last);
         y = bottom.y() + bottom.height() + 20;
     }
-    view.move_overlay(&ui.bar, view.left_margin().max(0), y);
+    // Right-aligned over the table, clear of the short line that usually
+    // sits above it.
+    let header_line = row_line(&buffer, &here, 0);
+    let x = view
+        .table_cell_rect(header_line, here.table.cols().saturating_sub(1))
+        .map_or(view.left_margin().max(0), |(cx, _, cw, _)| {
+            ((cx + cw) as i32 - bar_size.width()).max(view.left_margin().max(0))
+        });
+    view.move_overlay(&ui.bar, x, y);
     set_shown(&ui.bar, true);
+    show_editor(ui, &view, &buffer, &here);
 }
 
 /// Index of the bar button under `(x, y)` in bar coordinates.
@@ -465,6 +467,7 @@ fn connect_bar(ui: &Rc<Ui>) {
             let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
                 return;
             };
+            commit(&ui, &view, &buffer, Step::Stay);
             perform(&view, &buffer, ui.buttons[down].0);
             schedule(&ui, 30);
         });
@@ -663,4 +666,445 @@ fn insert_blank(view: &MarkdownView, buffer: &gtksourceview5::Buffer, rows: usiz
         &text,
         &insert::place_block(&text, at, &md, caret),
     );
+}
+
+// ---------------------------------------------------------------------------
+// The in-place cell editor
+// ---------------------------------------------------------------------------
+//
+// Tables are painted as boxes, never shown as source. The cell under the
+// cursor gets an entry laid exactly over it; the Markdown in the buffer is
+// only touched when the cell is left (or a moment after typing stops).
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Stay,
+    Next,
+    Prev,
+    Down,
+    Up,
+}
+
+fn hide_editor(ui: &Rc<Ui>, view: &MarkdownView) {
+    if WidgetExt::is_visible(&ui.entry) {
+        ui.entry.set_visible(false);
+        view.set_cursor_visible(true);
+    }
+    ui.active.set(None);
+}
+
+/// Line number of the source line holding table row `row` of `here`.
+fn row_line(buffer: &gtksourceview5::Buffer, here: &Here, row: usize) -> i32 {
+    let first = buffer
+        .iter_at_offset(crate::selection_ui::chars_before(
+            &here.text,
+            here.block.start,
+        ))
+        .line();
+    first + if row == 0 { 0 } else { row as i32 + 1 }
+}
+
+fn show_editor(ui: &Rc<Ui>, view: &MarkdownView, buffer: &gtksourceview5::Buffer, here: &Here) {
+    let line = row_line(buffer, here, here.row);
+    let Some((x, y, w, h)) = view.table_cell_rect(line, here.col) else {
+        // The canvas has not been laid out yet; try again shortly.
+        schedule(ui, 80);
+        return;
+    };
+    let entry = &ui.entry;
+    let cell = (here.row, here.col);
+    let moved = ui.active.get() != Some(cell) || !WidgetExt::is_visible(entry);
+    let value = &here.table.rows[here.row][here.col];
+    let external = !moved && *ui.loaded.borrow() != *value;
+    let changed = moved;
+    if moved || external {
+        ui.loading.set(true);
+        entry.set_text(value);
+        ui.loading.set(false);
+        *ui.loaded.borrow_mut() = value.clone();
+    }
+    if moved {
+        ui.active.set(Some(cell));
+        let header = here.row == 0;
+        EntryExt::set_alignment(
+            entry,
+            if header {
+                0.5
+            } else {
+                match here.table.align[here.col] {
+                    Align::Center => 0.5,
+                    Align::Right => 1.0,
+                    _ => 0.0,
+                }
+            },
+        );
+        let attrs = gtk4::pango::AttrList::new();
+        if let Some(mut desc) = view.pango_context().font_description() {
+            desc.set_family("monospace");
+            if header {
+                desc.set_weight(gtk4::pango::Weight::Bold);
+            }
+            attrs.insert(gtk4::pango::AttrFontDesc::new(&desc));
+        }
+        entry.set_attributes(&attrs);
+    }
+    entry.set_size_request((w as i32 - 1).max(8), (h as i32 - 1).max(8));
+    view.move_overlay(entry, x as i32 + 1, y as i32 + 1);
+    entry.set_visible(true);
+    view.set_cursor_visible(false);
+    if changed || (view.has_focus() && !entry.has_focus()) {
+        focus_entry(ui, 0);
+    }
+}
+
+/// Give the entry the keyboard. A widget that was only just shown cannot
+/// take focus before it is mapped, so this retries for a moment.
+fn focus_entry(ui: &Rc<Ui>, attempt: u32) {
+    let ui = ui.clone();
+    glib::idle_add_local_once(move || {
+        let entry = &ui.entry;
+        if !WidgetExt::is_visible(entry) {
+            return;
+        }
+        if !entry.is_mapped() && attempt < 20 {
+            glib::timeout_add_local_once(Duration::from_millis(15), move || {
+                focus_entry(&ui, attempt + 1)
+            });
+            return;
+        }
+        entry.grab_focus();
+        // GTK sets the selection itself when the focus arrives; settle after.
+        glib::timeout_add_local_once(Duration::from_millis(30), move || {
+            if ui.select_all.get() {
+                ui.entry.select_region(0, -1);
+            } else {
+                ui.entry.set_position(-1);
+            }
+        });
+    });
+}
+
+/// Like `apply_edit`, but the keyboard stays where it is: the entry keeps
+/// focus and its selection while the Markdown behind it is rewritten.
+fn apply_quiet(buffer: &gtksourceview5::Buffer, text: &str, edit: &TextEdit) {
+    let start = crate::selection_ui::chars_before(text, edit.start);
+    let end = crate::selection_ui::chars_before(text, edit.end);
+    buffer.begin_user_action();
+    let mut from = buffer.iter_at_offset(start);
+    let mut to = buffer.iter_at_offset(end);
+    buffer.delete(&mut from, &mut to);
+    let mut at = buffer.iter_at_offset(start);
+    buffer.insert(&mut at, &edit.replacement);
+    buffer.end_user_action();
+    let caret = start + crate::selection_ui::chars_before(&edit.replacement, edit.select.0);
+    buffer.place_cursor(&buffer.iter_at_offset(caret));
+}
+
+/// Write the entry's text into the table, then move to the cell `step` says.
+fn commit(ui: &Rc<Ui>, _view: &MarkdownView, buffer: &gtksourceview5::Buffer, step: Step) {
+    if ui.busy.get() || !WidgetExt::is_visible(&ui.entry) {
+        return;
+    }
+    let Some(here) = table_here(buffer) else {
+        return;
+    };
+    let Some((row, col)) = ui.active.get() else {
+        return;
+    };
+    if row >= here.table.rows.len() || col >= here.table.cols() {
+        return;
+    }
+    let mut table = here.table.clone();
+    let value = ui.entry.text().trim().to_string();
+    let edited = table.rows[row][col] != value;
+    table.rows[row][col] = value.clone();
+
+    let target = match step {
+        Step::Stay => (row, col),
+        Step::Next => table.step(row, col, false).unwrap_or_else(|| {
+            let at = table.rows.len();
+            table.insert_row(at);
+            (at, 0)
+        }),
+        Step::Prev => table.step(row, col, true).unwrap_or((row, col)),
+        Step::Down => {
+            if row + 1 < table.rows.len() {
+                (row + 1, col)
+            } else {
+                let at = table.rows.len();
+                table.insert_row(at);
+                (at, col)
+            }
+        }
+        Step::Up => (row.saturating_sub(1), col),
+    };
+    if step == Step::Stay && !edited {
+        return;
+    }
+    ui.busy.set(true);
+    *ui.loaded.borrow_mut() = value;
+    let md = table.to_markdown();
+    let anchor = cell_span(&md, target.0, target.1).map_or(0, |s| s.0);
+    if md == here.text[here.block.start..here.block.end] {
+        let base = crate::selection_ui::chars_before(&here.text, here.block.start);
+        buffer.place_cursor(
+            &buffer.iter_at_offset(base + crate::selection_ui::chars_before(&md, anchor)),
+        );
+    } else {
+        let edit = TextEdit {
+            start: here.block.start,
+            end: here.block.end,
+            replacement: md,
+            select: (anchor, anchor),
+        };
+        apply_quiet(buffer, &here.text, &edit);
+    }
+    ui.busy.set(false);
+    if step != Step::Stay {
+        refresh(ui);
+    }
+}
+
+/// Leave the table for the line above or below it.
+fn leave(ui: &Rc<Ui>, view: &MarkdownView, buffer: &gtksourceview5::Buffer, below: bool) {
+    commit(ui, view, buffer, Step::Stay);
+    let Some(here) = table_here(buffer) else {
+        return;
+    };
+    let text = here.text;
+    let (start, end) = (here.block.start, here.block.end);
+    let target = if below {
+        let rest = &text[end..];
+        if rest.is_empty() {
+            let at = buffer.iter_at_offset(buffer.char_count());
+            buffer.insert(&mut at.clone(), "\n");
+            buffer.char_count()
+        } else {
+            crate::selection_ui::chars_before(&text, end + 1)
+        }
+    } else if start == 0 {
+        let at = buffer.start_iter();
+        buffer.insert(&mut at.clone(), "\n");
+        0
+    } else {
+        crate::selection_ui::chars_before(&text, start - 1)
+    };
+    buffer.place_cursor(&buffer.iter_at_offset(target));
+    hide_editor(ui, view);
+    view.grab_focus();
+    schedule(ui, 10);
+}
+
+fn connect_cell_editor(ui: &Rc<Ui>, view: &MarkdownView) {
+    let entry = ui.entry.clone();
+
+    // Typing: write the Markdown a moment after it stops, so saving, the
+    // split preview and recovery never lag far behind.
+    {
+        let weak = Rc::downgrade(ui);
+        entry.connect_changed(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.loading.get() {
+                return;
+            }
+            let generation = ui.commit_generation.get() + 1;
+            ui.commit_generation.set(generation);
+            glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                if ui.commit_generation.get() != generation {
+                    return;
+                }
+                if let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) {
+                    commit(&ui, &view, &buffer, Step::Stay);
+                }
+            });
+        });
+    }
+
+    // The text view would take the typing itself, so the keys are caught on
+    // the view, handled here, and the rest handed on to the entry.
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let weak = Rc::downgrade(ui);
+        keys.connect_key_pressed(move |controller, key, _, state| {
+            let Some(ui) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) else {
+                return glib::Propagation::Proceed;
+            };
+            let in_entry = view
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is_ancestor(&ui.entry) || focus == ui.entry);
+            if !in_entry {
+                return glib::Propagation::Proceed;
+            }
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let entry = &ui.entry;
+            let (caret, len) = (entry.position(), entry.text().chars().count() as i32);
+            let no_selection = entry.selection_bounds().is_none();
+            let go = |step: Step, select_all: bool| {
+                ui.select_all.set(select_all);
+                commit(&ui, &view, &buffer, step);
+                glib::Propagation::Stop
+            };
+            let handled = match key {
+                gdk::Key::Tab if !shift && !ctrl => go(Step::Next, true),
+                gdk::Key::ISO_Left_Tab | gdk::Key::Tab if !ctrl => go(Step::Prev, true),
+                gdk::Key::Return | gdk::Key::KP_Enter if !ctrl => {
+                    go(if shift { Step::Up } else { Step::Down }, true)
+                }
+                gdk::Key::Down if !ctrl && !shift => {
+                    let last = ui
+                        .active
+                        .get()
+                        .and_then(|(r, _)| table_here(&buffer).map(|h| r + 1 >= h.table.rows.len()))
+                        .unwrap_or(false);
+                    if last {
+                        leave(&ui, &view, &buffer, true);
+                        glib::Propagation::Stop
+                    } else {
+                        go(Step::Down, false)
+                    }
+                }
+                gdk::Key::Up if !ctrl && !shift => {
+                    if ui.active.get().is_some_and(|(r, _)| r == 0) {
+                        leave(&ui, &view, &buffer, false);
+                        glib::Propagation::Stop
+                    } else {
+                        go(Step::Up, false)
+                    }
+                }
+                gdk::Key::Right if !ctrl && !shift && no_selection && caret >= len => {
+                    go(Step::Next, false)
+                }
+                gdk::Key::Left if !ctrl && !shift && no_selection && caret == 0 => {
+                    go(Step::Prev, false)
+                }
+                gdk::Key::Escape => {
+                    leave(&ui, &view, &buffer, true);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::s | gdk::Key::S if ctrl => {
+                    commit(&ui, &view, &buffer, Step::Stay);
+                    return glib::Propagation::Proceed;
+                }
+                // Text shortcuts live in the entry, not in the window's keys.
+                gdk::Key::a | gdk::Key::A if ctrl => {
+                    entry.select_region(0, -1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::c
+                | gdk::Key::x
+                | gdk::Key::v
+                | gdk::Key::C
+                | gdk::Key::X
+                | gdk::Key::V
+                    if ctrl && !shift =>
+                {
+                    if let Some(text) = entry.delegate() {
+                        let signal = match key {
+                            gdk::Key::c | gdk::Key::C => "copy-clipboard",
+                            gdk::Key::x | gdk::Key::X => "cut-clipboard",
+                            _ => "paste-clipboard",
+                        };
+                        text.emit_by_name::<()>(signal, &[]);
+                    }
+                    glib::Propagation::Stop
+                }
+                gdk::Key::z | gdk::Key::Z | gdk::Key::y | gdk::Key::Y if ctrl => {
+                    let redo = matches!(key, gdk::Key::y | gdk::Key::Y) || shift;
+                    if let Some(text) = entry.delegate() {
+                        let _ = text
+                            .upcast::<gtk4::Widget>()
+                            .activate_action(if redo { "text.redo" } else { "text.undo" }, None);
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            };
+            if handled == glib::Propagation::Stop {
+                return handled;
+            }
+            // Everything else is typing: give it to the entry's text.
+            let target = ui
+                .entry
+                .delegate()
+                .and_then(|d| d.dynamic_cast::<gtk4::Widget>().ok());
+            match target {
+                Some(text) if controller.forward(&text) => glib::Propagation::Stop,
+                _ => glib::Propagation::Proceed,
+            }
+        });
+    }
+    view.add_controller(keys);
+
+    // Clicking another cell (or anywhere): finish this one first.
+    let focus = gtk4::EventControllerFocus::new();
+    {
+        let weak = Rc::downgrade(ui);
+        focus.connect_leave(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let (Some(view), Some(buffer)) = (ui.view.upgrade(), ui.buffer.upgrade()) {
+                commit(&ui, &view, &buffer, Step::Stay);
+            }
+        });
+    }
+    entry.add_controller(focus);
+
+    // A click on a painted cell puts the cursor in that cell. The text view
+    // would put it at the collapsed source under the pointer, which is not
+    // where the cell is.
+    let click = gtk4::GestureClick::new();
+    click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    click.set_button(gdk::BUTTON_PRIMARY);
+    {
+        let weak = Rc::downgrade(ui);
+        let view_w = view.downgrade();
+        click.connect_pressed(move |gesture, _, x, y| {
+            let (Some(ui), Some(view)) = (weak.upgrade(), view_w.upgrade()) else {
+                return;
+            };
+            let Some(buffer) = ui.buffer.upgrade() else {
+                return;
+            };
+            let (bx, by) =
+                view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+            let Some((line, col)) = view.table_cell_at(bx as f32, by as f32) else {
+                return;
+            };
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            // Keep what was typed in the cell being left.
+            commit(&ui, &view, &buffer, Step::Stay);
+            let text = buffer_text(&buffer);
+            let Some(iter) = buffer.iter_at_line(line) else {
+                return;
+            };
+            let at = byte_of(&text, iter.offset());
+            let Some(block) = blocks::block_at(&text, at).filter(|b| b.kind == BlockKind::Table)
+            else {
+                return;
+            };
+            let first = buffer
+                .iter_at_offset(crate::selection_ui::chars_before(&text, block.start))
+                .line();
+            let n = (line - first).max(0) as usize;
+            let row = n.saturating_sub(1);
+            let Some(anchor) =
+                crate::table_edit::cell_anchor(&text[block.start..block.end], row, col)
+            else {
+                return;
+            };
+            ui.select_all.set(false);
+            buffer.place_cursor(&buffer.iter_at_offset(crate::selection_ui::chars_before(
+                &text,
+                block.start + anchor,
+            )));
+            ui.active.set(None);
+            refresh(&ui);
+        });
+    }
+    view.add_controller(click);
 }

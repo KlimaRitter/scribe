@@ -49,15 +49,16 @@ of the image, so the buffer keeps being ordinary Markdown and readers that do
 not know the convention ignore it. There is no sidecar metadata and no custom
 syntax.
 
-## The table editor is a dialog, not an in-place grid
+## Tables are painted, cells are edited in place
 
-Tables stay Markdown in the buffer (see the first paragraph). There is no
-second copy of the cell contents: every table action (the size picker, the
-floating bar over a table, Tab between cells, the dialog) reads the table block
-into a `Table`, changes it and writes it back as aligned Markdown in one
-undoable edit. The cursor's row stays plain text, so typing in a cell is
-ordinary text editing. The dialog (Ctrl+Shift+E) is the advanced route: delete
-or move rows and columns, paste a whole spreadsheet range.
+Tables stay Markdown in the buffer (see the first paragraph) and are always
+painted as a grid; the source rows are collapsed, even under the cursor. A click
+on a cell lays a single-line entry exactly over it. Leaving the cell, or a
+pause in typing, writes the text into a `Table` and replaces the block as
+aligned Markdown in one undoable edit, so there is no second copy of the cell
+contents. Keys are caught on the view and forwarded to the entry. The dialog
+(Ctrl+Shift+E) remains the advanced route: delete or move rows and columns,
+paste a whole spreadsheet range.
 
 ## The PDF comes from GTK and cairo
 

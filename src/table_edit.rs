@@ -294,6 +294,31 @@ pub fn cell_span(md: &str, row: usize, col: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// A byte offset just inside cell `(row, col)` of a table block's source as
+/// the user wrote it (aligned or not, with or without outer pipes), for
+/// putting the cursor into that cell.
+pub fn cell_anchor(src: &str, row: usize, col: usize) -> Option<usize> {
+    let line_no = if row == 0 { 0 } else { row + 1 };
+    let mut start = 0;
+    for (n, line) in src.split('\n').enumerate() {
+        if n == line_no {
+            let pipes = pipe_positions(line);
+            let lead = usize::from(line.trim_start().starts_with('|'));
+            let at = if lead == 1 {
+                *pipes.get(col)? + 1
+            } else if col == 0 {
+                0
+            } else {
+                *pipes.get(col - 1)? + 1
+            };
+            let at = at + usize::from(line[at..].starts_with(' '));
+            return Some(start + at.min(line.len()));
+        }
+        start += line.len() + 1;
+    }
+    None
+}
+
 impl Table {
     /// Set the alignment of one column.
     pub fn set_align(&mut self, col: usize, align: Align) -> bool {
@@ -478,5 +503,19 @@ mod tests {
         assert_eq!(t.step(2, 1, false), None);
         assert_eq!(t.step(1, 0, true), Some((0, 1)));
         assert_eq!(t.step(0, 0, true), None);
+    }
+
+    #[test]
+    fn anchors_work_on_untidy_sources() {
+        let src = "a | b\n--|--\nx|y";
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let at = cell_anchor(src, row, col).unwrap();
+            assert_eq!(cell_at(src, at), Some((row, col)), "row {row} col {col}");
+        }
+        let tidy = Table::parse(SRC).unwrap().to_markdown();
+        assert_eq!(
+            cell_at(&tidy, cell_anchor(&tidy, 1, 1).unwrap()),
+            Some((1, 1))
+        );
     }
 }

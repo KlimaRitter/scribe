@@ -9,9 +9,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::markdown_render::{
-    analyze, canvas_layout, ornaments_for, pad_units, rewrite_image_alt, ImageAlign, ImageOptions,
-    LinkRef, Ornament, Span, SpanKind, UnclosedFence, CANVAS_ROW_PAD, IMAGE_GAP_HEIGHT,
-    MAX_LIVE_BYTES,
+    analyze, canvas_layout, ornaments_for, pad_units, rewrite_image_alt, tables_as_canvas,
+    ImageAlign, ImageOptions, LinkRef, Ornament, Span, SpanKind, UnclosedFence, CANVAS_ROW_PAD,
+    IMAGE_GAP_HEIGHT, MAX_LIVE_BYTES,
 };
 use crate::markdown_view::{MarkdownView, OrnamentPalette, BLOCK_PADDING};
 use crate::settings::{gtk_hides_invisible_safely, FontFamily, MarkupVisibility};
@@ -1216,7 +1216,7 @@ fn decorate(
                         continue;
                     };
                     let colapsa = |linea: usize| {
-                        if linea as i32 == cursor_line {
+                        if linea as i32 == cursor_line && !tables_as_canvas() {
                             return;
                         }
                         let desde = line_starts.get(linea).copied().unwrap_or(text.len());
@@ -1238,7 +1238,7 @@ fn decorate(
                     colapsa(*anchor);
                     for (ri, row) in rows.iter().enumerate() {
                         colapsa(row.line);
-                        if row.line as i32 == cursor_line {
+                        if row.line as i32 == cursor_line && !tables_as_canvas() {
                             continue;
                         }
                         let desde = line_starts.get(row.line).copied().unwrap_or(text.len());

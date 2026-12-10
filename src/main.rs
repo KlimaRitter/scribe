@@ -92,6 +92,7 @@ static RECUPERACION_OFRECIDA: AtomicBool = AtomicBool::new(false);
 
 fn main() -> glib::ExitCode {
     init_gettext();
+    markdown_render::set_tables_as_canvas(true);
     gio::resources_register(
         &gio::Resource::from_data(&glib::Bytes::from_static(ICONOS_GRESOURCE))
             .expect("el recurso de iconos empaquetado es valido"),

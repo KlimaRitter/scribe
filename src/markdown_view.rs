@@ -1131,7 +1131,8 @@ mod imp {
                 }
                 xs.push(x);
                 for (ri, row) in rows.iter().enumerate() {
-                    if row.line as i32 == cursor_line {
+                    if row.line as i32 == cursor_line && !crate::markdown_render::tables_as_canvas()
+                    {
                         continue;
                     }
                     // La fila pinta su caja de línea completa (el editor
@@ -1242,6 +1243,68 @@ mod imp {
                     }
                 }
             }
+        }
+
+        /// Every painted table row as `(source line, column x boundaries)`, in
+        /// buffer pixels. Same inputs as `draw_table_canvas`, so the rectangles
+        /// match what is on screen.
+        fn canvas_rows(&self) -> Vec<(i32, Vec<f32>)> {
+            let ornaments = self.ornaments.borrow();
+            if ornaments.is_empty() || self.stale() {
+                return Vec::new();
+            }
+            let (left, right) = self.column();
+            let max_w = (right - left - BLOCK_PADDING * 2.0).max(0.0);
+            let advance = self.cell_advance();
+            if advance <= 0.0 || max_w <= 0.0 {
+                return Vec::new();
+            }
+            let column_cells = max_w / advance;
+            let mut out = Vec::new();
+            for ornament in ornaments.iter() {
+                let Ornament::TableCanvas { columns, rows, .. } = ornament else {
+                    continue;
+                };
+                let Some(layout) = canvas_layout(columns, rows, column_cells) else {
+                    continue;
+                };
+                let mut xs = Vec::with_capacity(layout.col_widths.len() + 1);
+                let mut x = left + BLOCK_PADDING;
+                for w in &layout.col_widths {
+                    xs.push(x);
+                    x += w * advance;
+                }
+                xs.push(x);
+                for row in rows {
+                    out.push((row.line as i32, xs.clone()));
+                }
+            }
+            out
+        }
+
+        pub(super) fn table_cell_rect(
+            &self,
+            line: i32,
+            col: usize,
+        ) -> Option<(f32, f32, f32, f32)> {
+            let (_, xs) = self.canvas_rows().into_iter().find(|(l, _)| *l == line)?;
+            let (x0, x1) = (*xs.get(col)?, *xs.get(col + 1)?);
+            let (top, alto) = self.line_extent(line)?;
+            Some((x0, top, x1 - x0, alto))
+        }
+
+        pub(super) fn table_cell_at(&self, x: f32, y: f32) -> Option<(i32, usize)> {
+            for (line, xs) in self.canvas_rows() {
+                let Some((top, alto)) = self.line_extent(line) else {
+                    continue;
+                };
+                if y < top || y >= top + alto {
+                    continue;
+                }
+                let col = (0..xs.len().saturating_sub(1)).find(|&c| x >= xs[c] && x < xs[c + 1])?;
+                return Some((line, col));
+            }
+            None
         }
 
         /// Tarjetas de vídeo: se pintan en el hueco que reserva `youtubegap`,
@@ -1772,6 +1835,18 @@ impl MarkdownView {
     /// creado y cacheado bajo demanda.
     pub fn gap_tag(&self, px: i32) -> glib::GString {
         self.imp().gap_tag(px)
+    }
+
+    /// Pixel rectangle `(x, y, width, height)`, in buffer coordinates, of cell
+    /// `col` in the painted table row on source line `line`.
+    pub fn table_cell_rect(&self, line: i32, col: usize) -> Option<(f32, f32, f32, f32)> {
+        self.imp().table_cell_rect(line, col)
+    }
+
+    /// The painted table cell under buffer point `(x, y)`, as `(source line,
+    /// column)`.
+    pub fn table_cell_at(&self, x: f32, y: f32) -> Option<(i32, usize)> {
+        self.imp().table_cell_at(x, y)
     }
 
     /// ¿Cae esta línea dentro de una tabla? El editor lo consulta para

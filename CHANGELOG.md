@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Edit table cells in place**: tables are always painted as a grid, never as
+  raw `|` source. Click a cell and type; Tab / Shift+Tab, Enter, the arrow keys
+  and Esc move like in a spreadsheet, a new row appears at the end, copy, paste
+  and undo work inside cells. The Markdown is written back after a typing pause
+  or when you leave the cell.
 - **Tables in the MarkText style**: a size picker (hover grid, "rows × columns",
   OK) for new tables from Insert, `/table` and Ctrl+Shift+E; a floating bar over
   the table under the cursor with + Row, + Column, align column left, centre or
